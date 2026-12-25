@@ -20,7 +20,7 @@ sudo ssh-keygen -A
 # The disposable runner image may ship its own sudoers entry with mode 0644.
 # Normalize ONLY that runner fixture. The production installer still refuses
 # any invalid existing sudoers policy and never chmods existing host entries.
-if [[ -f /etc/sudoers.d/runner && ! -L /etc/sudoers.d/runner ]]; then
+if sudo test -f /etc/sudoers.d/runner && sudo test ! -L /etc/sudoers.d/runner; then
   sudo chmod 0440 /etc/sudoers.d/runner
 fi
 sudo /usr/sbin/visudo -c
