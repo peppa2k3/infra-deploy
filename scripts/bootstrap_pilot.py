@@ -73,6 +73,13 @@ def run(args, *, timeout=45):
         proc = subprocess.run(args, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout,
                               text=True, env={"PATH":"/usr/sbin:/usr/bin:/sbin:/bin","LANG":"C.UTF-8","HOME":"/root"})
         return proc.stdout.strip()
+    except subprocess.CalledProcessError as exc:
+        # These fixed system validators report only configuration diagnostics.
+        # Do not emit Docker/other command output or any runtime environment.
+        detail = ""
+        if Path(args[0]).name in ("visudo", "sshd"):
+            detail = ": " + ((exc.stderr or exc.stdout or "").strip()[:600])
+        raise Refused(f"Preflight/installation command failed: {Path(args[0]).name} (exit {exc.returncode}){detail}; inspect locally") from exc
     except (OSError, subprocess.SubprocessError) as exc:
         raise Refused(f"Preflight/installation command failed: {Path(args[0]).name}; inspect locally") from exc
 
@@ -222,6 +229,7 @@ def bootstrap(key, port, apply):
     check_ssh(run(["/usr/sbin/sshd","-T","-C",f"user={USER},host={socket.gethostname()},addr=127.0.0.1"]))
     with tempfile.NamedTemporaryFile(prefix="infra-sudoers-",mode="wb") as tmp:
         tmp.write(sudoers_line()); tmp.flush()
+        os.fchmod(tmp.fileno(),0o440)
         run(["/usr/sbin/visudo","-cf",tmp.name])
     print(f"PLAN: enroll {APP}/{ENV}; account {USER}; localhost:{port}; no changes to SSH daemon, firewall, Traefik, DNS or existing containers.")
     if not apply:

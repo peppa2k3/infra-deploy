@@ -17,6 +17,7 @@ if [[ ! -x /usr/sbin/sshd ]]; then
 fi
 sudo install -d -m 0755 /run/sshd
 sudo ssh-keygen -A
+sudo /usr/sbin/visudo -c
 ssh-keygen -q -t ed25519 -N '' -f "$work/client"
 ssh-keygen -q -t ed25519 -N '' -f "$work/host"
 ssh_port=22841
