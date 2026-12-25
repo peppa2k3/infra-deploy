@@ -23,6 +23,8 @@ repo ứng dụng -> test/lint/build -> GHCR image@sha256
 
 ## Bắt đầu
 
+**Bước kế tiếp:** [Pilot localhost một lần](docs/PILOT.md) (không DNS/Traefik, không dữ liệu thực), sau đó mới đăng ký app thật.
+
 1. [Setup VPS an toàn](docs/SETUP-VPS.md): kiểm kê, cài host controller, user/key hạn chế, GHCR pull credential. Các bước do người quản trị thực hiện sau khi duyệt.
 2. [Đăng ký một app và tích hợp GitHub](docs/ONBOARD-APP.md): cấu hình repo, staging, secrets và production.
 3. [Vận hành & giới hạn](docs/OPERATIONS.md): health, rollback, sự cố, backup, upgrade.

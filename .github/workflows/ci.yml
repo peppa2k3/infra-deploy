@@ -31,3 +31,12 @@ jobs:
           persist-credentials: false
       - name: Actual Docker Compose deploy / rollback drill
         run: python3 tests/docker_drill.py
+  pilot-ssh:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Disposable host enrollment and SSH deploy drill
+        run: bash tests/pilot_ssh_drill.sh

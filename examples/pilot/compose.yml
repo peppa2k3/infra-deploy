@@ -1,0 +1,22 @@
+# Loopback pilot. No Traefik labels, no published public port, no production volumes.
+services:
+  web:
+    image: ${DEPLOY_IMAGE_WEB:?Use approved immutable image}
+    restart: unless-stopped
+    mem_limit: 128m
+    cpus: 0.25
+    pids_limit: 64
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:${PILOT_PORT:?Set local pilot port}:80"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/"]
+      interval: 5s
+      timeout: 3s
+      retries: 8
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"

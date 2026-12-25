@@ -1,0 +1,69 @@
+name: Pilot - restricted VPS staging
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        type: choice
+        description: "Status first, deploy A, deploy B, then rollback"
+        options: [status, deploy-a, deploy-b, rollback]
+        default: status
+permissions: {}
+jobs:
+  request:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      request: ${{ steps.request.outputs.request }}
+    steps:
+      - id: request
+        env:
+          OP: ${{ inputs.operation }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ref=""
+          case "$OP" in
+            deploy-a) tag="alpine";;
+            deploy-b) tag="stable-alpine";;
+            status|rollback) tag="";;
+            *) exit 2;;
+          esac
+          if [[ -n "$tag" ]]; then
+            repo="docker.io/library/nginx"
+            docker pull "$repo:$tag" >/dev/null
+            digest="$(docker image inspect --format '{{index .RepoDigests 0}}' "$repo:$tag")"
+            digest="${digest##*@}"
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            ref="$repo@$digest"
+          fi
+          export REF="$ref"
+          python3 - <<'PY'
+          import hashlib, json, os
+          op = os.environ["OP"]
+          request = {"version":1,"app":"pilot","environment":"staging",
+                     "operation": "deploy" if op.startswith("deploy-") else op}
+          if request["operation"] == "deploy":
+              ref = os.environ["REF"]
+              # Pilot has no application source commit; derive stable example release ID from digest.
+              request.update(release=hashlib.sha256(ref.encode()).hexdigest()[:40],images={"web":ref})
+              print("Pilot immutable ref:",ref)
+          with open(os.environ["GITHUB_OUTPUT"],"a") as out:
+              out.write("request="+json.dumps(request,separators=(",",":"))+"\n")
+          PY
+  deploy:
+    needs: request
+    permissions: {}
+    uses: ./.github/workflows/deploy.yml
+    with:
+      app: pilot
+      environment: staging
+      request: ${{ needs.request.outputs.request }}
+    # Environment secrets take precedence; these explicitly scoped repo secrets
+    # are a fallback for plans that do not support private environment secrets.
+    secrets:
+      DEPLOY_SSH_HOST: ${{ secrets.DEPLOY_SSH_HOST }}
+      DEPLOY_SSH_USER: ${{ secrets.DEPLOY_SSH_USER }}
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+      DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+      DEPLOY_SSH_PORT: ${{ secrets.DEPLOY_SSH_PORT }}

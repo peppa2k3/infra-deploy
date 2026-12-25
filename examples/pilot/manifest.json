@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "images": {"web": {"repository": "docker.io/library/nginx", "variable": "DEPLOY_IMAGE_WEB"}},
+  "static_images": {},
+  "health_url": "http://127.0.0.1:19081/",
+  "health_timeout": 30,
+  "wait_timeout": 90,
+  "minimum_free_mib": 3072
+}
