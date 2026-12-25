@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Disposable GitHub-hosted runner ONLY; this creates a test user and isolated SSH daemon.
 set -euo pipefail
-[[ "${GITHUB_ACTIONS:-}" == true ]] || { echo "CI-only drill"; exit 2; }
+[[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] || { echo "Disposable GitHub-hosted CI only"; exit 2; }
 work="$(mktemp -d)"
 chmod 700 "$work"
 cleanup() {
@@ -17,6 +17,12 @@ if [[ ! -x /usr/sbin/sshd ]]; then
 fi
 sudo install -d -m 0755 /run/sshd
 sudo ssh-keygen -A
+# The disposable runner image may ship its own sudoers entry with mode 0644.
+# Normalize ONLY that runner fixture. The production installer still refuses
+# any invalid existing sudoers policy and never chmods existing host entries.
+if [[ -f /etc/sudoers.d/runner && ! -L /etc/sudoers.d/runner ]]; then
+  sudo chmod 0440 /etc/sudoers.d/runner
+fi
 sudo /usr/sbin/visudo -c
 ssh-keygen -q -t ed25519 -N '' -f "$work/client"
 ssh-keygen -q -t ed25519 -N '' -f "$work/host"
