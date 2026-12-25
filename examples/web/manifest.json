@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "images": {
+    "web": {
+      "repository": "ghcr.io/peppa2k3/example/web",
+      "variable": "DEPLOY_IMAGE_WEB"
+    }
+  },
+  "static_images": {},
+  "health_url": "https://staging.example.com/",
+  "health_timeout": 60,
+  "wait_timeout": 120,
+  "minimum_free_mib": 3072
+}

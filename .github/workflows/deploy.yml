@@ -1,0 +1,84 @@
+name: Reusable - deploy approved digest
+on:
+  workflow_call:
+    inputs:
+      environment:
+        required: true
+        type: string
+      app:
+        required: true
+        type: string
+      request:
+        description: "Protocol v1 JSON, no secrets"
+        required: true
+        type: string
+    secrets:
+      DEPLOY_SSH_HOST:
+        required: false
+      DEPLOY_SSH_USER:
+        required: false
+      DEPLOY_SSH_KEY:
+        required: false
+      DEPLOY_SSH_KNOWN_HOSTS:
+        required: false
+      DEPLOY_SSH_PORT:
+        required: false
+jobs:
+  deploy:
+    if: >-
+      (inputs.environment == 'staging' ||
+       (inputs.environment == 'production' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) &&
+      github.event_name != 'pull_request' && github.event_name != 'pull_request_target'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions: {}
+    environment: ${{ inputs.environment }}
+    concurrency:
+      group: infra-deploy-${{ inputs.app }}-${{ inputs.environment }}
+      cancel-in-progress: false
+    steps:
+      - name: Send bounded JSON over pinned SSH to forced command
+        shell: bash
+        env:
+          REQUEST: ${{ inputs.request }}
+          EXPECTED_APP: ${{ inputs.app }}
+          EXPECTED_ENV: ${{ inputs.environment }}
+          SSH_HOST: ${{ secrets.DEPLOY_SSH_HOST }}
+          SSH_USER: ${{ secrets.DEPLOY_SSH_USER }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+          SSH_PORT: ${{ secrets.DEPLOY_SSH_PORT }}
+        run: |
+          set -euo pipefail
+          umask 077
+          dir="$(mktemp -d)"
+          trap 'rm -rf "$dir"' EXIT
+          [[ "$SSH_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$ ]]
+          [[ "$SSH_USER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]
+          port="${SSH_PORT:-22}"
+          [[ "$port" =~ ^[0-9]{1,5}$ ]] && ((10#$port >= 1 && 10#$port <= 65535))
+          [[ -n "$SSH_KEY" && -n "$KNOWN_HOSTS" ]]
+          printf '%s\n' "$SSH_KEY" > "$dir/key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$dir/known_hosts"
+          unset SSH_KEY KNOWN_HOSTS
+          python3 - "$dir/request.json" <<'PY'
+          import json, os, re, sys
+          payload = os.environ['REQUEST']
+          if len(payload.encode()) > 32768:
+              raise SystemExit('Request too large')
+          r = json.loads(payload)
+          if not isinstance(r, dict) or r.get('app') != os.environ['EXPECTED_APP'] or r.get('environment') != os.environ['EXPECTED_ENV']:
+              raise SystemExit('Request target mismatch')
+          if not re.fullmatch(r'[a-z][a-z0-9-]{0,23}', r['app']):
+              raise SystemExit('Invalid app identifier')
+          if r.get('operation') not in ('deploy','rollback','status'):
+              raise SystemExit('Invalid operation')
+          with open(sys.argv[1], 'w') as f:
+              f.write(payload)
+          PY
+          unset REQUEST
+          ssh -F /dev/null -T -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$dir/known_hosts" -o GlobalKnownHostsFile=/dev/null \
+            -o ConnectTimeout=15 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 \
+            -o ForwardAgent=no -o ClearAllForwardings=yes -p "$port" -i "$dir/key" \
+            "$SSH_USER@$SSH_HOST" deploy < "$dir/request.json"

@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "app": "sample",
+  "environment": "staging",
+  "operation": "deploy",
+  "release": "1111111111111111111111111111111111111111",
+  "images": {
+    "web": "ghcr.io/peppa2k3/example/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  }
+}

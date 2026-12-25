@@ -1,0 +1,5 @@
+#!/bin/sh
+# Root-owned wrapper: fixed interpreter and module path; no inherited PYTHONPATH.
+set -eu
+cd /usr/local/lib/infra-deploy
+exec /usr/bin/python3 -E -s -m infra_deploy.host "$@"

@@ -1,0 +1,57 @@
+# Copy into application repo .github/workflows/staging.yml; replace INFRA_COMMIT_SHA (40 hex).
+name: Staging
+on:
+  push:
+    branches: [dev]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      # Replace these commands with project's own required tests.
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+  image:
+    needs: test
+    permissions:
+      contents: read
+      packages: write
+    uses: peppa2k3/infra-deploy/.github/workflows/build-image.yml@INFRA_COMMIT_SHA
+    with:
+      image: ghcr.io/peppa2k3/example/web
+      context: .
+      dockerfile: Dockerfile
+  release:
+    needs: image
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      request: ${{ steps.release.outputs.request }}
+    steps:
+      - id: release
+        env:
+          REF: ${{ needs.image.outputs.image_ref }}
+          SHA: ${{ needs.image.outputs.source_sha }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          release = {"version":1,"app":"sample","environment":"staging","operation":"deploy",
+                     "release":os.environ["SHA"],"images":{"web":os.environ["REF"]}}
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:
+              f.write("request="+json.dumps(release,separators=(",",":"))+"\n")
+          print("Staging candidate:",os.environ["REF"])
+          PY
+  deploy:
+    needs: release
+    permissions: {}
+    uses: peppa2k3/infra-deploy/.github/workflows/deploy.yml@INFRA_COMMIT_SHA
+    with:
+      app: sample
+      environment: staging
+      request: ${{ needs.release.outputs.request }}
+    # Configure environment-scoped secrets, rather than inheriting every repository secret.

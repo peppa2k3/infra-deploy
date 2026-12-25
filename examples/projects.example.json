@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "projects": [
+    {
+      "id": "sample",
+      "repository": "peppa2k3/example",
+      "owner": "Hải",
+      "release_branch": "main",
+      "staging_branch": "dev",
+      "environments": {
+        "staging": {"target": "vps-staging", "host_manifest": "sample/staging", "domain": "staging.example.com"},
+        "production": {"target": "vps-production", "host_manifest": "sample/production", "domain": "example.com"}
+      }
+    }
+  ]
+}

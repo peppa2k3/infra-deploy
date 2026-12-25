@@ -1,0 +1,36 @@
+# Copy separately for each app/environment. Edit only as VPS administrator.
+services:
+  web:
+    image: ${DEPLOY_IMAGE_WEB:?Use an approved digest}
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+    security_opt:
+      - no-new-privileges:true
+    networks: [app, proxy]
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=${TRAEFIK_NETWORK:?Set existing Traefik network}"
+      - "traefik.http.routers.${ROUTER_NAME:?Set globally unique router}.rule=Host(`${APP_DOMAIN:?Set hostname}`)"
+      - "traefik.http.routers.${ROUTER_NAME}.entrypoints=${TRAEFIK_HTTPS_ENTRYPOINT:?Set existing entrypoint}"
+      - "traefik.http.routers.${ROUTER_NAME}.tls=true"
+      - "traefik.http.routers.${ROUTER_NAME}.tls.certresolver=${TRAEFIK_CERT_RESOLVER:?Set existing resolver}"
+      - "traefik.http.routers.${ROUTER_NAME}.service=${ROUTER_NAME}"
+      - "traefik.http.services.${ROUTER_NAME}.loadbalancer.server.port=80"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+networks:
+  app:
+    driver: bridge
+  proxy:
+    external: true
+    name: ${TRAEFIK_NETWORK}

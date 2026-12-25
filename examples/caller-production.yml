@@ -1,0 +1,49 @@
+# Copy into application repo .github/workflows/production.yml; replace INFRA_COMMIT_SHA.
+name: Production release (owner approved)
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        type: choice
+        options: [deploy, rollback, status]
+        default: status
+      source_sha:
+        type: string
+        description: "Approved staging source SHA; required for deploy"
+      image_ref:
+        type: string
+        description: "Exact staged and verified image digest; required for deploy"
+permissions: {}
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      request: ${{ steps.release.outputs.request }}
+    steps:
+      - id: release
+        env:
+          OPERATION: ${{ inputs.operation }}
+          SHA: ${{ inputs.source_sha }}
+          REF: ${{ inputs.image_ref }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          operation = os.environ["OPERATION"]
+          release = {"version":1,"app":"sample","environment":"production","operation":operation}
+          if operation == "deploy":
+              sha, image = os.environ["SHA"], os.environ["REF"]
+              if not re.fullmatch(r"[a-f0-9]{40}",sha) or not re.fullmatch(r"ghcr\.io/peppa2k3/example/web@sha256:[a-f0-9]{64}",image):
+                  raise SystemExit("Supply the exact approved staged image and SHA")
+              release.update(release=sha,images={"web":image})
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:
+              f.write("request="+json.dumps(release,separators=(",",":"))+"\n")
+          PY
+  deploy:
+    needs: release
+    uses: peppa2k3/infra-deploy/.github/workflows/deploy.yml@INFRA_COMMIT_SHA
+    permissions: {}
+    with:
+      app: sample
+      environment: production
+      request: ${{ needs.release.outputs.request }}

@@ -1,0 +1,6 @@
+#!/bin/sh
+# Forced SSH command. app/environment are fixed by root-owned authorized_keys.
+set -eu
+[ "$#" -eq 2 ] || exit 2
+[ "${SSH_ORIGINAL_COMMAND:-}" = deploy ] || exit 2
+exec /usr/bin/sudo -n /usr/local/sbin/infra-deploy-host "$1" "$2"
