@@ -3,7 +3,7 @@ import struct
 import unittest
 from scripts.bootstrap_pilot import (
     Refused, public_key, authorized_line, sudoers_line, validate_port,
-    check_ssh, config_files, CONFIG
+    check_ssh, config_files, CONFIG, check_engine_version
 )
 from infra_deploy.protocol import manifest
 import json
@@ -35,6 +35,14 @@ class PilotBootstrapTests(unittest.TestCase):
                      b"ssh-rsa "+base64.b64encode(BLOB), (KEY+"\ncommand=x").encode()):
             with self.subTest(data=data[:20]), self.assertRaises(Refused):
                 public_key(data)
+
+    def test_engine_loopback_guard(self):
+        for good in ("28.0.0", "28.5.2", "29.1.0", "28.0.0+vendor"):
+            with self.subTest(version=good):
+                check_engine_version(good)
+        for bad in ("27.5.1", "28.0.0-rc.1", "unknown", "", "Docker Compose v5.0.1"):
+            with self.subTest(version=bad), self.assertRaises(Refused):
+                check_engine_version(bad)
 
     def test_port_bounds(self):
         self.assertEqual(validate_port(19081),19081)

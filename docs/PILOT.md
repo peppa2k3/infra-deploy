@@ -14,7 +14,7 @@ Key không passphrase để GitHub Actions dùng tự động; chỉ dùng đún
 
 ## 2. Một lần: operator cài controller/đăng ký pilot
 
-Tải repo private bằng tài khoản của bạn hoặc tải ZIP từ GitHub và chuyển sang VPS. Checkout **commit đã PASS CI**, review source. Không chạy mã root từ URL động hay branch chưa kiểm thử.
+Repo hiện public: tải ZIP của **commit đã PASS CI** từ GitHub hoặc clone HTTPS và checkout đúng SHA; không cần đăng nhập GitHub trên VPS. Nếu repo được chuyển private, dùng tài khoản GitHub đã được cấp quyền trên máy quản trị rồi chuyển ZIP sang VPS. Checkout **commit đã PASS CI**, review source. Không chạy mã root từ URL động hay branch chưa kiểm thử.
 
 Trên VPS, trong thư mục source infra-deploy:
 
@@ -23,7 +23,7 @@ git rev-parse HEAD
 sudo /usr/bin/python3 -I scripts/bootstrap_pilot.py --public-key "$HOME/infra-pilot-ci.pub"
 ```
 
-Đây là dry-run kiểm tra quyền, vị trí SSH authorized_keys, Docker, port, dung lượng, sudoers; không sửa host. Nếu PASS và bạn đồng ý cài account/key riêng:
+Đây là dry-run kiểm tra quyền, vị trí SSH authorized_keys, Docker, port, dung lượng, sudoers; không sửa host. Pilot có bind loopback nên yêu cầu Docker **Engine** 28.0.0+ (không phải Compose version). Kiểm tra bằng `docker version --format '{{.Server.Version}}'`. [Docker ghi nhận](https://docs.docker.com/engine/network/port-publishing/) rằng Engine cũ hơn 28.0.0 cho phép máy cùng mạng L2 truy cập cổng publish localhost. Nếu thấp hơn, dừng pilot; không nâng cấp daemon production chỉ để thử demo. Cấu hình mạng đặc biệt vẫn cần kiểm chứng isolation trên VPS thực. Nếu PASS và bạn đồng ý cài account/key riêng:
 
 ```sh
 sudo /usr/bin/python3 -I scripts/bootstrap_pilot.py --public-key "$HOME/infra-pilot-ci.pub" --apply

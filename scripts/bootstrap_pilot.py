@@ -59,6 +59,14 @@ def validate_port(port):
     return port
 
 
+def check_engine_version(version):
+    # Docker <28 can expose loopback-published ports to same-L2 neighbors.
+    # Fail closed on prerelease/ambiguous versions; never upgrade a live daemon here.
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:\+[A-Za-z0-9._-]+)?", version.strip())
+    need(match is not None and tuple(map(int, match.groups())) >= (28, 0, 0),
+         "Pilot loopback publishing requires Docker Engine 28.0.0+; do not upgrade the live VPS for this demo")
+
+
 def authorized_line(key):
     return (f'restrict,command="/usr/local/sbin/infra-deploy-key {APP} {ENV}" {key} {USER}\n').encode()
 
@@ -220,6 +228,7 @@ def bootstrap(key, port, apply):
         for command in (["ps","-aq"],["volume","ls","-q"],["network","ls","-q"]):
             need(not run(["/usr/bin/docker",*command,"--filter",f"label=com.docker.compose.project={PROJECT}"]),
                  "Existing pilot Docker resources without enrollment marker")
+    check_engine_version(run(["/usr/bin/docker","version","--format","{{.Server.Version}}"]))
     preflight_port(port)
     published = run(["/usr/bin/docker","ps","--format","{{.Ports}}"])
     need(not re.search(rf":{port}->",published), "Docker already publishes the requested pilot port")
