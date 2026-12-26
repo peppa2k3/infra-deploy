@@ -92,3 +92,26 @@ images. Privately retained real Mongo/MQTT volumes survive rollback. Do not
 delete volumes/metadata or bypass a refusal to force a deployment. This
 tool handles the first real cutover and recovery; subsequent real IoT image
 rollouts require a separate reviewed typed release path.
+
+## Retry after a verified rollback
+
+If a migration failed and the demo has been restored, first confirm the last
+apply output. Run the explicit, journalled rollback if needed. Do not remove
+or edit any journal, named volume, secret, or Compose configuration.
+
+    sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py --retry
+
+Retry is a read-only preview unless `--apply` is supplied. It requires an
+exact terminal `rolled_back` journal and validates the original broker,
+profile/demo, stopped isolated candidate resources, fixed plans, pinned
+images, provisioned secrets, and the original phase capacity/route/port
+guards. If it passes, after informed approval of the same demo-only
+maintenance outage and MQTT TLS exposure:
+
+    sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py --retry --apply --approve-public-mqtt --approve-demo-downtime
+
+The previous rollback journal is archived root-only before the new
+attempt. This retries the same exact image, preserving credentials and
+real data; it never adopts arbitrary resources. If it fails, the exact
+demo is restored again. Failure output includes a bounded phase and
+candidate state/health/exit/OOM flags, not credentials or raw logs.

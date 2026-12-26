@@ -117,7 +117,7 @@ def verify_provisioning(root):
     serverkey=h.run(["/usr/bin/openssl","pkey","-in",str(root/"mqtt/certs/server.key"),"-pubout"])
     h.need(certkey and certkey==serverkey,"Candidate certificate and server key differ")
 
-def preflight_locked(require_provisioned=True, *, maintenance=False):
+def preflight_locked(require_provisioned=True, *, maintenance=False, retry_release=None):
     """Read-only exact checks; caller holds existing operation lock."""
     # Reuse exact installed-file/key/sudo verification while requiring BOTH active bindings.
     previous=demo.profile_snapshot
@@ -147,11 +147,18 @@ def preflight_locked(require_provisioned=True, *, maintenance=False):
         capacity(p,m.get("MemAvailable",0),m.get("MemTotal",0),len(os.sched_getaffinity(0)),free)
     broker=Broker(root=b.ROOT,state=b.STATE,docker=d)
     broker.check_routes(model.binding(p,real.APP,real.APP,"web8080-v1"),True)
-    # Refuse rather than adopt any candidate namespace resources.
-    for args in (["ps","-a","--format","{{.Names}}"],["volume","ls","--format","{{.Name}}"],["network","ls","--format","{{.Name}}"]):
-        names=d.run(args,30).splitlines()
-        h.need(not any(x==real.PROJECT or x.startswith((real.PROJECT+"-",real.PROJECT+"_")) for x in names),
-               "Candidate resources already exist; operator review")
+    # Initial admission forbids every candidate resource. Retry admission
+    # allows only the exact stopped private candidate from the verified
+    # rollback journal, including its own retained volumes.
+    if retry_release is not None:
+        h.need(maintenance and require_provisioned,"Retry requires maintenance and provisioning")
+        from scripts.iot_retry_resources import validate_stopped_candidate
+        validate_stopped_candidate(p,retry_release,d,Path(real.BASE))
+    else:
+        for args in (["ps","-a","--format","{{.Names}}"],["volume","ls","--format","{{.Name}}"],["network","ls","--format","{{.Name}}"]):
+            names=d.run(args,30).splitlines()
+            h.need(not any(x==real.PROJECT or x.startswith((real.PROJECT+"-",real.PROJECT+"_")) for x in names),
+                   "Candidate resources already exist; operator review")
     # Detect active host port even when Docker does not publish via a userland proxy:
     # Docker inspect published ports plus host TCP socket table.
     for cid in d.run(["ps","-q"],30).splitlines():

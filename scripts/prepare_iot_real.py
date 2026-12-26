@@ -145,21 +145,29 @@ def stage_locked(policy,release,docker,root=Path(real.BASE)):
         raise
 
 
-def start_staged_locked(policy,release,docker,root=Path(real.BASE)):
+def start_staged_locked(policy,release,docker,root=Path(real.BASE), *, retry=False):
     """Start the already verified candidate in the caller's admitted phase."""
     state,compose=checked_candidate(policy,root)
-    h.need(state["phase"]=="staged" and state["release"]==release,"Candidate not staged")
+    h.need(state["phase"]==("stopped" if retry else "staged") and state["release"]==release,"Candidate not staged or verified stopped")
+    if retry:
+        from scripts.iot_retry_resources import validate_stopped_candidate
+        validate_stopped_candidate(policy,release,docker,root)
     cmd=compose_cmd(root)
     try:
         atomic_write(root/STATE,model.data(journal(policy,release,compose,"preparing")))
         verify_image(docker,release)
-        h.need(not docker.run(["ps","-aq","--filter","label=com.docker.compose.project="+real.PROJECT],30).strip(),
-               "Unexpected candidate resources before startup")
+        if not retry:
+            h.need(not docker.run(["ps","-aq","--filter","label=com.docker.compose.project="+real.PROJECT],30).strip(),
+                   "Unexpected candidate resources before startup")
         docker.run(cmd+["up","-d","--wait","--wait-timeout","300","--no-build","--pull","never"],360)
         check_private_runtime(policy,release,docker)
         docker.run(cmd+["exec","-T","app","node","-e",OWNER_CHECK],60)
         atomic_write(root/STATE,model.data(journal(policy,release,compose,"ready")))
     except BaseException:
+        try:
+            print_candidate_status(docker)
+        except Exception:
+            pass
         # Stop only candidate resources; calling transaction restores any
         # stopped demo. Preserve all volumes for administrator review.
         try:
@@ -169,6 +177,25 @@ def start_staged_locked(policy,release,docker,root=Path(real.BASE)):
             pass
         raise
 
+
+def print_candidate_status(docker):
+    # Compact Docker state projection: never print Config.Env or Health.Log,
+    # logs, runtime credentials, error strings, or MQTT payloads.
+    ids=docker.run(["ps","-aq","--filter","label=com.docker.compose.project="+real.PROJECT],30).splitlines()
+    for cid in ids:
+        if len(cid) not in range(12,65) or any(c not in "0123456789abcdef" for c in cid):
+            continue
+        fmt='{{json .Config.Labels}}\n{{json .State.Status}}\n{{json .State.ExitCode}}\n{{json .State.OOMKilled}}\n{{json (index .State "Health")}}'
+        items=docker.run(["inspect","--format",fmt,cid],30).splitlines()
+        if len(items)!=5: continue
+        import json
+        labels,status,exit_code,oom,health=[json.loads(x) for x in items]
+        name=labels.get("com.docker.compose.service")
+        if labels.get("com.docker.compose.project")!=real.PROJECT or name not in real.CAPS: continue
+        status=status if status in ("created","running","exited","dead","restarting","paused","removing") else "unknown"
+        health=health.get("Status") if isinstance(health,dict) else None
+        health=health if health in ("starting","healthy","unhealthy") else "none"
+        print(f"CANDIDATE {name}: status={status}, health={health}, exit={exit_code if type(exit_code) is int else 'unknown'}, OOM={oom is True}",flush=True)
 
 def prepare_locked(policy,release,docker,root=Path(real.BASE)):
     # Standalone private overlap path retains its original stricter admission.

@@ -47,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [success, failed-private-start]
+        scenario: [success, failed-private-start, failed-public-start]
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:

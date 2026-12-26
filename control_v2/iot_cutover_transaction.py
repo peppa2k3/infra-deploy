@@ -38,7 +38,15 @@ def converge(state,ops,save):
         ops.verify_commit(state)
         return transition(state,"completed",save)
     except BaseException as original:
+        # Bounded stage + exception class are useful even when the raw
+        # exception might contain secrets. Optional diagnostics must NEVER
+        # prevent rollback.
+        failed_phase=state["phase"]
+        try:
+            if hasattr(ops,"report_failure"): ops.report_failure(state,original)
+        except BaseException:
+            pass
         try: recover(state,ops,save)
         except BaseException as recovery:
-            raise RuntimeError("Migration failed; rollback incomplete; retry explicit rollback under admin review") from recovery
-        raise RuntimeError("Migration failed; exact prior demo restored; candidate data retained") from original
+            raise RuntimeError(f"Migration failed during {failed_phase}; rollback incomplete; retry explicit rollback under admin review") from recovery
+        raise RuntimeError(f"Migration failed during {failed_phase}; exact prior demo restored; candidate data retained") from original

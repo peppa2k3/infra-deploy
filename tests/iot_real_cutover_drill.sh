@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] || exit 2
 scenario="${1:-success}"
-[[ "$scenario" == success || "$scenario" == failed-private-start ]]
+[[ "$scenario" == success || "$scenario" == failed-private-start || "$scenario" == failed-public-start ]]
 repo="$PWD";work="$(mktemp -d)"
 [[ ! -e /etc/infra-control-v2 && ! -e /var/lib/infra-control-v2 ]]
 for h in iot.techreview.io.vn profile.techreview.io.vn; do
@@ -119,20 +119,38 @@ PYINSPECT
   exit 1
 fi
 [[ "$(curl --noproxy '*' -fsS -D - -o /dev/null https://iot.techreview.io.vn/ | awk 'tolower($0) ~ /^x-infra-staging-revision:/ {gsub(/\r/,"");print $2}')" == "$before" ]]
-if [[ "$scenario" == failed-private-start ]]; then
+if [[ "$scenario" != success ]]; then
   # Actual candidate startup, then fixture-only failure injected before public
   # activation. Production migration code, rollback and image bytes unchanged.
-  sudo /usr/bin/python3 -I -B - "$repo" <<'PYFAIL'
+  sudo /usr/bin/python3 -I -B - "$repo" "$scenario" <<'PYFAIL'
 import sys
 sys.path.insert(0,sys.argv[1])
 from scripts import migrate_iot_real as m
 from infra_deploy.protocol import Rejected
-original=m.prepare.start_staged_locked
-def inject(*args,**kwargs):
-    original(*args,**kwargs)
-    print("FIXTURE: actual private candidate started while demo stopped; inject failure before public activation",flush=True)
-    raise Rejected("fixture-only private startup failure")
-m.prepare.start_staged_locked=inject
+scenario=sys.argv[2]
+sentinel="""const {MongoClient}=require('mongodb'); (async()=>{
+ const c=new MongoClient('mongodb://'+process.env.MONGO_USER+':'+process.env.MONGO_PASSWORD+'@mongo:27017/iot?authSource=iot');
+ try {await c.connect();await c.db('iot').collection('retry_fixture').updateOne({_id:'retained'},{$set:{verified:true}},{upsert:true});}
+ finally {await c.close();}
+})().catch(()=>{process.exitCode=1})"""
+def record(d,cmd):
+    d.run(cmd+["exec","-T","app","node","-e",sentinel],60)
+if scenario=="failed-private-start":
+    original=m.prepare.start_staged_locked
+    def inject(*args,**kwargs):
+        original(*args,**kwargs)
+        record(args[2],m.prepare.compose_cmd(m.ROOT))
+        print("FIXTURE: actual private candidate started; inject failure before public activation",flush=True)
+        raise Rejected("fixture-only private startup failure")
+    m.prepare.start_staged_locked=inject
+else:
+    original=m.Ops.verify_public
+    def inject(self,s):
+        original(self,s)
+        record(self.d,self.public_cmd(s))
+        print("FIXTURE: actual public route verified; inject failure before commit",flush=True)
+        raise Rejected("fixture-only public startup failure")
+    m.Ops.verify_public=inject
 sys.argv=["migrate_iot_real.py","--apply","--approve-public-mqtt","--approve-demo-downtime"]
 try: m.main()
 except SystemExit as exc:
@@ -146,10 +164,29 @@ PYFAIL
   [[ "$(sudo sha256sum /usr/local/lib/infra-control-v2/control_v2/broker.py | awk '{print $1}')" == "$original_broker" ]]
   [[ -z "$(docker ps -q --filter label=com.docker.compose.project=infra-iot-platform-real-v1)" ]]
   docker volume inspect infra-iot-platform-real-v1_mongo infra-iot-platform-real-v1_mqtt >/dev/null
-  echo "PASS: failure after actual private startup automatically restored exact demo, broker, profile containers and retained real volumes"
-  exit 0
+  echo "PASS: injected actual candidate failure restored exact demo, broker, profile containers and retained real volumes"
+  runtime_hash="$(sudo sha256sum /etc/infra-control-v2/iot-real/runtime.env | awk '{print $1}')"
+  sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py --retry
+  [[ "$(curl --noproxy '*' -fsS -D - -o /dev/null https://iot.techreview.io.vn/ | awk 'tolower($0) ~ /^x-infra-staging-revision:/ {gsub(/\r/,"");print $2}')" == "$before" ]]
+  sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py --retry --apply --approve-public-mqtt --approve-demo-downtime
+  [[ "$(sudo sha256sum /etc/infra-control-v2/iot-real/runtime.env | awk '{print $1}')" == "$runtime_hash" ]]
+  sudo /usr/bin/python3 -I -B - <<'PYRETAINED'
+import sys
+from pathlib import Path
+from subprocess import run
+root=Path("/etc/infra-control-v2/iot-real")
+code="""const {MongoClient}=require('mongodb'); (async()=>{
+ const c=new MongoClient('mongodb://'+process.env.MONGO_USER+':'+process.env.MONGO_PASSWORD+'@mongo:27017/iot?authSource=iot');
+ try {await c.connect();const x=await c.db('iot').collection('retry_fixture').findOne({_id:'retained'});if(x?.verified!==true)throw Error();}
+ finally {await c.close();}
+})().catch(()=>{process.exitCode=1})"""
+assert len(list(root.glob("cutover-rolled-back-*.json")))==1
+run(["docker","compose","--project-name","infra-iot-platform-real-v1","--project-directory",str(root),"--env-file",str(root/"runtime.env"),"-f",str(root/"public-compose.json"),"exec","-T","app","node","-e",code],check=True)
+print("PASS: exact retry preserves Mongo record, credential hash, prior journal, profile and real volume")
+PYRETAINED
+else
+  sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py --apply --approve-public-mqtt --approve-demo-downtime
 fi
-sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py --apply --approve-public-mqtt --approve-demo-downtime
 # Exercise the ACTUAL installed guarded broker, not the repository's original
 # canonical broker. A low-memory future profile mutation must be refused.
 sudo /usr/bin/python3 -I -B - <<'PYGUARD'

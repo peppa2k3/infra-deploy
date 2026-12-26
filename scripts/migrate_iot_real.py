@@ -192,7 +192,7 @@ def swap_dir(src,dst):
         finally:os.close(fd)
 
 class Ops:
-    def __init__(self,docker):self.d=docker
+    def __init__(self,docker,*,retry=False):self.d=docker;self.retry=retry
     def narrow_policy(self,s):
         validate_journal(s);p=narrow(s["old_policy"])
         h.need(exact_file(POLICY,0o600)==model.data(s["old_policy"]),"Policy changed before cutover")
@@ -233,7 +233,10 @@ class Ops:
         h.need(snap==s["profile_sha"],"Profile changed before private startup")
         phases.validate_live_projects(s["old_policy"],self.d,demo_running=False)
         phases.measure_host_capacity(s["old_policy"],self.d,"after_stop")
-        prepare.start_staged_locked(s["old_policy"],s["release"],self.d,ROOT)
+        if self.retry:
+            prepare.start_staged_locked(s["old_policy"],s["release"],self.d,ROOT,retry=True)
+        else:
+            prepare.start_staged_locked(s["old_policy"],s["release"],self.d,ROOT)
     def public_cmd(self,s):
         expected=model.data(real.compose_plan(s["old_policy"],s["release"],public=True)[0])
         h.need(exact_file(PUBLIC,0o600)==expected,"Public Compose drift")
@@ -242,8 +245,10 @@ class Ops:
         require_guard()
         prepare.check_private_runtime(s["old_policy"],s["release"],self.d)
         expected=model.data(real.compose_plan(s["old_policy"],s["release"],public=True)[0])
-        h.need(not PUBLIC.exists() and not PUBLIC.is_symlink(),"Unexpected existing public plan")
-        atomic_write(PUBLIC,expected)
+        if PUBLIC.exists() or PUBLIC.is_symlink():
+            h.need(self.retry and exact_file(PUBLIC,0o600)==expected,"Unexpected or drifted public plan")
+        else:
+            atomic_write(PUBLIC,expected)
         self.d.run(self.public_cmd(s)+["up","-d","--wait","--wait-timeout","300","--no-build","--pull","never"],360)
     def verify_public(self,s):
         require_guard()
@@ -289,6 +294,17 @@ class Ops:
         snap,rel=fixed_snapshot(PROFILE,narrow(s["old_policy"]))
         h.need(snap==s["profile_sha"],"Profile changed during migration")
         route_probe(s["old_policy"]["aliases"][PROFILE]["domain"],"/health",ref_marker(rel["images"]["web"]))
+    def report_failure(self,s,original):
+        # No exception text or Docker log payload. Persist a bounded phase and
+        # error category; emit only projected candidate status.
+        category=type(original).__name__
+        if category not in ("Refused","Rejected","OSError","ValueError","KeyError","TypeError","RuntimeError","TimeoutError","KeyboardInterrupt","SSLError","ConnectionRefusedError"):
+            category="Other"
+        path=ROOT/"last-failure.json"
+        if path.exists() or path.is_symlink(): exact_file(path,0o600,4096)
+        atomic_write(path,model.data({"version":1,"phase":s["phase"],"category":category}))
+        print(f"FAILURE PHASE: {s['phase']}; category={category}",flush=True)
+        prepare.print_candidate_status(self.d)
     def withdraw_candidate(self,s):
         validate_journal(s)
         # Exact project/service/image matching before stop, no deleted data.
@@ -359,9 +375,59 @@ def begin(policy,release,docker):
     phases.measure_host_capacity(policy,docker,"before_stop")
     save(state);return converge(state,ops,save)
 
+def retry_preview(s,docker):
+    """Re-admit the exact release only after demonstrably complete rollback."""
+    h.need(s["phase"]=="rolled_back","Retry requires completed rollback; use --rollback first")
+    p=s["old_policy"]
+    h.need(exact_file(POLICY,0o600)==model.data(p)
+           and exact_file(b.MARK,0o600)==model.data(s["old_marker"])
+           and exact_file(BROKER,0o644)==broker_bytes(False),"Original broker or policy not restored")
+    c,r=demo_locations(s)
+    h.need(c==DEMO_CONFIG and r==DEMO_STATE,"Demo metadata not fully restored")
+    snap,profile_release=fixed_snapshot(PROFILE,p)
+    h.need(snap==s["profile_sha"],"Profile changed since the reviewed migration; operator review required")
+    if PUBLIC.exists() or PUBLIC.is_symlink():
+        h.need(exact_file(PUBLIC,0o600)==model.data(real.compose_plan(p,s["release"],public=True)[0]),"Retained public plan drift")
+    # Reuse provisioning and closed-world namespace checks, never relax
+    # memory/CPU/disk, exact template, route, ingress or secret constraints.
+    h.need(pre.preflight_locked(maintenance=True,retry_release=s["release"])==p,"Retry policy differs")
+    prepare.verify_image(docker,s["release"])
+    for ref in (real.MONGO,real.MQTT):
+        h.need(bool(docker.run(["image","inspect","--format","{{.Id}}",ref],30).strip()),"Pinned dependency image missing")
+    ops=Ops(docker,retry=True)
+    ops.demo_ids(s);ops.verify_demo(s)
+    route_probe(p["aliases"][PROFILE]["domain"],"/health",ref_marker(profile_release["images"]["web"]))
+    ops.profile_before_rollback=snap
+    return ops
+
+
+def archive_rolled_back(s):
+    """Preserve a durable, root-owned audit copy before rearming the journal."""
+    raw=exact_file(STATE,0o600)
+    h.need(s["phase"]=="rolled_back" and raw==model.data(s),"Rollback journal changed before retry")
+    path=ROOT/("cutover-rolled-back-"+secrets.token_hex(16)+".json")
+    fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+    with os.fdopen(fd,"wb") as stream:
+        stream.write(raw);stream.flush();os.fsync(stream.fileno())
+    directory=os.open(ROOT,os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:os.fsync(directory)
+    finally:os.close(directory)
+    h.need(exact_file(path,0o600)==raw,"Rollback audit archive verification failed")
+
+
+def apply_retry(s,ops):
+    # Re-arm in place only after the validated preview under the same lock.
+    # If interrupted once planned is durable, normal --rollback restores the
+    # demo again. All root credentials, plans, images and volumes stay intact.
+    archive_rolled_back(s)
+    state={**s,"phase":"planned"}
+    save(state)
+    return converge(state,ops,save)
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--release");p.add_argument("--image");p.add_argument("--apply",action="store_true");p.add_argument("--rollback",action="store_true")
+    p.add_argument("--retry",action="store_true",help="Retry the exact recorded release only after verified complete rollback")
     p.add_argument("--approve-public-mqtt",action="store_true",help="Administrator explicitly approved fixed TCP 8883 exposure/provider firewall review")
     p.add_argument("--approve-demo-downtime",action="store_true",help="Administrator explicitly approved a temporary outage of ONLY the IoT demo")
     args=p.parse_args()
@@ -372,6 +438,7 @@ def main():
         with operation_lock(False):
             docker=Docker(config_dir=str(b.ROOT/"registry"))
             if args.rollback:
+                h.need(not args.retry,"Rollback and retry are mutually exclusive")
                 h.need(not args.release and not args.image and not args.approve_public_mqtt and not args.approve_demo_downtime,"Rollback uses exact journal, not incoming release")
                 if not STATE.exists():
                     policy=decode(exact_file(POLICY,0o600))
@@ -390,9 +457,19 @@ def main():
             h.need(not args.image or args.image==release["images"]["app"],"Image differs from pinned reviewed digest")
             if STATE.exists() or STATE.is_symlink():
                 state=validate_journal(decode(exact_file(STATE,0o600)))
-                h.need(state["phase"]=="completed","Incomplete migration; run explicit rollback")
                 h.need(state["release"]==release,"Known deployment differs")
+                if args.retry:
+                    ops=retry_preview(state,docker)
+                    if not args.apply:
+                        print("RETRY DRY RUN PASS: exact rollback, stopped candidate and capacity verified; credentials and volumes retained.")
+                        return
+                    h.need(args.approve_public_mqtt and args.approve_demo_downtime,"Retry requires explicit --approve-public-mqtt and --approve-demo-downtime")
+                    apply_retry(state,ops)
+                    print("CUTOVER PASS: real IoT healthy after retry; previous demo preserved for rollback; profile unchanged.")
+                    return
+                h.need(state["phase"]=="completed","Incomplete or rolled-back migration; run explicit rollback, then --retry dry run")
                 Ops(docker).verify_public(state);print("ALREADY HEALTHY: exact real IoT release.");return
+            h.need(not args.retry,"Retry requires an existing completed rollback journal")
             policy=pre.preflight_locked(require_provisioned=False,maintenance=True)
             real.compose_plan(policy,release)
             if not args.apply:
