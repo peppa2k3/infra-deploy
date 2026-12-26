@@ -64,7 +64,7 @@ sudo install -o "$(id -u)" -g "$(id -g)" -m 0600 /etc/infra-control-v2/apps/ecom
 # Actual application images, built from an exact candidate commit; local tags are
 # used only for this isolated contract drill. The installed broker accepts GHCR digests.
 git clone --quiet https://github.com/peppa2k3/seo-ecommerce-sales.git "$work/app"
-git -C "$work/app" checkout --quiet --detach bee7dc852383c0c3114ffabd37b63ee06478de95
+git -C "$work/app" checkout --quiet --detach 66c0e5d181b30c37a41658d6f3590ce86ed623e1
 docker build -f "$work/app/backend/Dockerfile.staging" -t ecommerce-fixture/backend:a "$work/app"
 docker build -f "$work/app/frontend/Dockerfile.staging" -t ecommerce-fixture/web:a "$work/app"
 printf '%s\n' 'FROM ecommerce-fixture/backend:a' 'LABEL control.ci.revision=b' | docker build -t ecommerce-fixture/backend:b -

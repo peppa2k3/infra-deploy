@@ -6,10 +6,11 @@ host="$1"; scratch="$2"
 [[ ( "$host" =~ ^[a-z0-9.-]+\.example\.test$ || "$host" == ecommerce.techreview.io.vn ) && "$scratch" == /tmp/* ]]
 mkdir -p "$scratch/tls"
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$scratch/ca.key" -out "$scratch/ca.crt" \
-  -days 1 -subj '/CN=Disposable staging drill CA' -addext 'basicConstraints=critical,CA:TRUE' >/dev/null 2>&1
+  -days 1 -subj '/CN=Disposable staging drill CA' -addext 'basicConstraints=critical,CA:TRUE' \
+  -addext 'keyUsage=critical,keyCertSign,cRLSign' -addext 'subjectKeyIdentifier=hash' >/dev/null 2>&1
 openssl req -new -newkey rsa:2048 -nodes -keyout "$scratch/tls/leaf.key" -out "$scratch/leaf.csr" \
   -subj "/CN=$host" >/dev/null 2>&1
-printf 'subjectAltName=DNS:%s\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n' "$host" > "$scratch/san"
+printf 'subjectAltName=DNS:%s\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid,issuer\n' "$host" > "$scratch/san"
 openssl x509 -req -in "$scratch/leaf.csr" -CA "$scratch/ca.crt" -CAkey "$scratch/ca.key" \
   -CAcreateserial -out "$scratch/tls/leaf.crt" -days 1 -extfile "$scratch/san" >/dev/null 2>&1
 sudo install -m 0644 "$scratch/ca.crt" /usr/local/share/ca-certificates/infra-drill.crt
