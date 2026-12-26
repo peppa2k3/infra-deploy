@@ -20,7 +20,11 @@ PY
 cmd=(sudo /usr/bin/python3 -I -B scripts/bootstrap_control.py --policy "$work/policy.json" --public-key "$work/key.pub")
 "${cmd[@]}"
 if getent passwd infra-ci-control >/dev/null; then echo "Dry run changed host" >&2; exit 1; fi
-"${cmd[@]}" --apply
+if ! "${cmd[@]}" --apply; then
+  # Isolated runner only: show effective sudo grammar to diagnose a fail-closed installer.
+  sudo /usr/bin/sudo -l -U infra-ci-control || true
+  exit 1
+fi
 "${cmd[@]}" --apply
 cat > "$work/sshd_config" <<EOF
 Port 22842
