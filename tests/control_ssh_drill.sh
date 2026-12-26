@@ -136,7 +136,7 @@ if [[ -f "$repo/scripts/enroll_iot_remote.py" ]]; then
   python3 - "$work/iot-status" <<'PYFIX'
 import json,sys
 v=json.load(open(sys.argv[1]))
-assert v=={"result":"refused_or_failed","attempt":None}
+assert v=={"result":"refused_or_failed","attempt":None,"last_migration_failure":None}
 PYFIX
   if "${iot_ssh[@]}" 'iot-release-status extra' </dev/null; then echo "Unexpected SSH argument acceptance"; exit 1; fi
   if sudo -u infra-ci-iot sudo -n /usr/local/sbin/infra-iot-release-host arbitrary </dev/null; then echo "Unexpected sudo argument acceptance"; exit 1; fi
