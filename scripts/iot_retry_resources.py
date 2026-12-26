@@ -44,6 +44,10 @@ def validate_stopped_candidate(policy,release,docker,root=Path(real.BASE)):
     state,_=prep.checked_candidate(policy,root)
     h.need(state["phase"]=="stopped" and state["release"]==release,
            "Retry requires stopped candidate with identical reviewed release")
+    return validate_stopped_resources(policy,release,docker,root)
+
+def validate_stopped_resources(policy,release,docker,root=Path(real.BASE)):
+    """Validate exact stopped resources only; transition caller verifies journal bytes separately."""
     expected=real.compose_plan(policy,release)[0]["services"]
     names=listed(docker,"container")
     ids={}; services=set(); mounted={}

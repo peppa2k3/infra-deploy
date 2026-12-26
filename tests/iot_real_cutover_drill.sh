@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] || exit 2
 scenario="${1:-success}"
-[[ "$scenario" == success || "$scenario" == failed-private-start || "$scenario" == failed-public-start ]]
+[[ "$scenario" == success || "$scenario" == failed-private-start || "$scenario" == failed-public-start || "$scenario" == dns-upgrade ]]
 repo="$PWD";work="$(mktemp -d)"
 [[ ! -e /etc/infra-control-v2 && ! -e /var/lib/infra-control-v2 ]]
 for h in iot.techreview.io.vn profile.techreview.io.vn; do
@@ -119,6 +119,12 @@ PYINSPECT
   exit 1
 fi
 [[ "$(curl --noproxy '*' -fsS -D - -o /dev/null https://iot.techreview.io.vn/ | awk 'tolower($0) ~ /^x-infra-staging-revision:/ {gsub(/\r/,"");print $2}')" == "$before" ]]
+if [[ "$scenario" == dns-upgrade ]]; then
+  # Deliberately introduce misleading shorthand DNS records on the synthetic
+  # shared proxy network, while the candidate DB/MQTT stay private.
+  docker run -d --name fixture-legacy-dns --network control-ci-proxy --network-alias mongo --network-alias mosquitto \
+    --memory 32m --cpus .05 --cap-drop ALL alpine:3.21 sleep 1200 >/dev/null
+fi
 if [[ "$scenario" != success ]]; then
   # Actual candidate startup, then fixture-only failure injected before public
   # activation. Production migration code, rollback and image bytes unchanged.
@@ -129,13 +135,40 @@ from scripts import migrate_iot_real as m
 from infra_deploy.protocol import Rejected
 scenario=sys.argv[2]
 sentinel="""const {MongoClient}=require('mongodb'); (async()=>{
- const c=new MongoClient('mongodb://'+process.env.MONGO_USER+':'+process.env.MONGO_PASSWORD+'@mongo:27017/iot?authSource=iot');
+ const c=new MongoClient('mongodb://'+process.env.MONGO_USER+':'+process.env.MONGO_PASSWORD+'@'+process.env.MONGO_HOST+':27017/iot?authSource=iot');
  try {await c.connect();await c.db('iot').collection('retry_fixture').updateOne({_id:'retained'},{$set:{verified:true}},{upsert:true});}
  finally {await c.close();}
 })().catch(()=>{process.exitCode=1})"""
 def record(d,cmd):
     d.run(cmd+["exec","-T","app","node","-e",sentinel],60)
-if scenario=="failed-private-start":
+if scenario=="dns-upgrade":
+    # Old approved candidate under same immutable legacy bytes. Record data
+    # before adding the shared network. Start its exact public Compose plan
+    # without waiting, observe DNS, then inject a deterministic rollback.
+    from control_v2.iot_real_release import LEGACY_RELEASE
+    m.APPROVED_RELEASE=LEGACY_RELEASE
+    original=m.prepare.start_staged_locked
+    def record_private(*args,**kwargs):
+        original(*args,**kwargs)
+        record(args[2],m.prepare.compose_cmd(m.ROOT))
+    m.prepare.start_staged_locked=record_private
+    def observe_public(self,s):
+        m.require_guard(s["release"])
+        m.prepare.check_private_runtime(s["old_policy"],s["release"],self.d)
+        expected=m.model.data(m.real.compose_plan(s["old_policy"],s["release"],public=True)[0])
+        m.atomic_write(m.PUBLIC,expected)
+        self.d.run(self.public_cmd(s)+["up","-d","--no-build","--pull","never"],360)
+        legacy_ip=self.d.run(["inspect","--format","{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}","fixture-legacy-dns"],30).strip()
+        real_ip=self.d.run(["inspect","--format","{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",m.real.PROJECT+"-mongo-1"],30).strip()
+        lookup=self.d.run(["exec",m.real.PROJECT+"-app-1","node","-e",
+            "require('node:dns').lookup('mongo',{family:4,all:true},(e,a)=>{if(e)process.exit(1);console.log(a.map(x=>x.address).join('\\n'))})"],30)
+        ips=sorted(set(lookup.splitlines()))
+        print("FIXTURE legacy shared alias DNS:",ips,"real private",real_ip,"shared decoy",legacy_ip,flush=True)
+        if legacy_ip in ips:print("FIXTURE: legacy shorthand actually resolves the shared wrong endpoint",flush=True)
+        else:print("FIXTURE: resolver preferred private endpoint this run; shorthand ambiguity remains possible",flush=True)
+        raise Rejected("fixture-only rollback after legacy public DNS observation")
+    m.Ops.start_public=observe_public
+elif scenario=="failed-private-start":
     original=m.prepare.start_staged_locked
     def inject(*args,**kwargs):
         original(*args,**kwargs)
@@ -166,6 +199,17 @@ PYFAIL
   docker volume inspect infra-iot-platform-real-v1_mongo infra-iot-platform-real-v1_mqtt >/dev/null
   echo "PASS: injected actual candidate failure restored exact demo, broker, profile containers and retained real volumes"
   runtime_hash="$(sudo sha256sum /etc/infra-control-v2/iot-real/runtime.env | awk '{print $1}')"
+  if [[ "$scenario" == dns-upgrade ]]; then
+    storage_ids="$(docker ps -aq --filter label=com.docker.compose.project=infra-iot-platform-real-v1 --filter label=com.docker.compose.service=mongo | sort)"
+    mqtt_ids="$(docker ps -aq --filter label=com.docker.compose.project=infra-iot-platform-real-v1 --filter label=com.docker.compose.service=mosquitto | sort)"
+    sudo /usr/bin/python3 -I -B scripts/upgrade_iot_dns_candidate.py
+    sudo /usr/bin/python3 -I -B scripts/upgrade_iot_dns_candidate.py --apply
+    [[ "$(docker ps -aq --filter label=com.docker.compose.project=infra-iot-platform-real-v1 --filter label=com.docker.compose.service=mongo | sort)" == "$storage_ids" ]]
+    [[ "$(docker ps -aq --filter label=com.docker.compose.project=infra-iot-platform-real-v1 --filter label=com.docker.compose.service=mosquitto | sort)" == "$mqtt_ids" ]]
+    [[ -z "$(docker ps -q --filter label=com.docker.compose.project=infra-iot-platform-real-v1)" ]]
+    [[ "$(sudo sha256sum /etc/infra-control-v2/iot-real/runtime.env | awk '{print $1}')" == "$runtime_hash" ]]
+    echo "PASS: upgraded only exact stopped stateless app; persistent services and credentials unchanged"
+  fi
   if ! sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py --retry; then
     # Disposable fixture only: project mount destinations, not bind sources,
     # env or secrets. Diagnose upstream image-declared anonymous volumes.
@@ -183,7 +227,7 @@ from pathlib import Path
 from subprocess import run
 root=Path("/etc/infra-control-v2/iot-real")
 code="""const {MongoClient}=require('mongodb'); (async()=>{
- const c=new MongoClient('mongodb://'+process.env.MONGO_USER+':'+process.env.MONGO_PASSWORD+'@mongo:27017/iot?authSource=iot');
+ const c=new MongoClient('mongodb://'+process.env.MONGO_USER+':'+process.env.MONGO_PASSWORD+'@'+process.env.MONGO_HOST+':27017/iot?authSource=iot');
  try {await c.connect();const x=await c.db('iot').collection('retry_fixture').findOne({_id:'retained'});if(x?.verified!==true)throw Error();}
  finally {await c.close();}
 })().catch(()=>{process.exitCode=1})"""
@@ -193,6 +237,13 @@ print("PASS: exact retry preserves Mongo record, credential hash, prior journal,
 PYRETAINED
 else
   sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py --apply --approve-public-mqtt --approve-demo-downtime
+fi
+if [[ "$scenario" == dns-upgrade ]]; then
+  real_mongo="$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' infra-iot-platform-real-v1-mongo-1)"
+  resolved="$(docker exec infra-iot-platform-real-v1-app-1 node -e "require('node:dns').lookup('infra-iot-platform-real-v1-mongo-1',{family:4,all:true},(e,a)=>{if(e)process.exit(1);console.log(a.map(x=>x.address).join('\n'))})" | sort -u)"
+  [[ "$resolved" == "$real_mongo" ]]
+  [[ "$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' fixture-legacy-dns)" != "$real_mongo" ]]
+  echo "PASS: real qualified Mongo DNS resolves exclusively to private service despite shared shorthand decoy"
 fi
 # Exercise the ACTUAL installed guarded broker, not the repository's original
 # canonical broker. A low-memory future profile mutation must be refused.

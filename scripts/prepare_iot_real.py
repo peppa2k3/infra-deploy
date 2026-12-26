@@ -159,7 +159,9 @@ def start_staged_locked(policy,release,docker,root=Path(real.BASE), *, retry=Fal
         if not retry:
             h.need(not docker.run(["ps","-aq","--filter","label=com.docker.compose.project="+real.PROJECT],30).strip(),
                    "Unexpected candidate resources before startup")
+        print("PRIVATE START: waiting for isolated Mongo/MQTT/app health (up to 300s).",flush=True)
         docker.run(cmd+["up","-d","--wait","--wait-timeout","300","--no-build","--pull","never"],360)
+        print("PRIVATE HEALTH PASS: validating exact resources and owner auth.",flush=True)
         check_private_runtime(policy,release,docker)
         docker.run(cmd+["exec","-T","app","node","-e",OWNER_CHECK],60)
         atomic_write(root/STATE,model.data(journal(policy,release,compose,"ready")))

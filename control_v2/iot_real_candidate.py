@@ -6,6 +6,7 @@ the generic renderer or validation to permit these exceptions.
 """
 import hashlib
 from .model import limits, policy
+from .iot_real_release import APPROVED_RELEASE
 from infra_deploy.protocol import manifest, require, permitted_release
 
 BASE = "/etc/infra-control-v2/iot-real"
@@ -71,6 +72,12 @@ def compose_plan(p, release, *, public=False):
         "depends_on":{k:{"condition":"service_healthy"} for k in ("mongo","mosquitto")},
         "healthcheck":{"test":["CMD","node","-e","fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"],
                        "interval":"15s","timeout":"5s","retries":10}}
+    if release == APPROVED_RELEASE:
+        # Exact globally unique Compose container names, registered on the
+        # private network. Generic mongo/mosquitto aliases on the shared
+        # Traefik network must NEVER select an unrelated backend.
+        app["environment"]["MONGO_HOST"]=PROJECT+"-mongo-1"
+        app["environment"]["MQTT_URL"]="mqtt://"+PROJECT+"-mosquitto-1:1883"
     networks={"app":{"internal":True}}
     if public:
         # Deliberately a different project namespace: never adopt the demo.

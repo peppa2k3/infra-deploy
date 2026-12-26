@@ -6,7 +6,7 @@ broker's dependencies. No new remote operations, ports, mounts, or rights.
 import hashlib
 import time
 from pathlib import Path
-from control_v2.iot_real_release import APPROVED_RELEASE
+from control_v2.iot_real_release import APPROVED_RELEASE, REVIEWED_RELEASES
 from control_v2.iot_real_candidate import PROJECT, CAPS, MONGO, MQTT
 
 OLD_SHA = "e8a31af4842a6bd79afa0c6c257130f90970ae6ea76ffa451664d5317800b54c"
@@ -81,12 +81,13 @@ GUARD = '''
 '''
 
 
-def guarded_bytes(old):
+def guarded_bytes(old,release=APPROVED_RELEASE):
+    if release not in REVIEWED_RELEASES: raise ValueError("Unreviewed IoT reservation release")
     if hashlib.sha256(old).hexdigest()!=OLD_SHA:
         raise ValueError("Canonical control broker differs")
     s=old.decode("utf-8")
     marker="class Broker:\n"
-    constants=("\n_IOT_REAL_PROJECT = "+repr(PROJECT)+"\n_IOT_REAL_RELEASE = "+repr(APPROVED_RELEASE)
+    constants=("\n_IOT_REAL_PROJECT = "+repr(PROJECT)+"\n_IOT_REAL_RELEASE = "+repr(release)
                +"\n_IOT_REAL_CAPS = "+repr(CAPS)+"\n_IOT_REAL_MONGO = "+repr(MONGO)+"\n_IOT_REAL_MQTT = "+repr(MQTT)+"\n\n")
     if s.count(marker)!=1:
         raise ValueError("Unexpected Broker source")

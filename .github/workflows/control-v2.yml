@@ -1,7 +1,7 @@
 name: Typed staging broker checks
 on:
   push:
-    branches: [feat/typed-staging-control-v2, feat/staging-iot-demo, feat/iot-real-control, feat/iot-real-maintenance, main]
+    branches: [feat/typed-staging-control-v2, feat/staging-iot-demo, feat/iot-real-control, feat/iot-real-maintenance, feat/iot-real-dns, main]
   pull_request:
 permissions:
   contents: read
@@ -43,11 +43,11 @@ jobs:
           persist-credentials: false
       - run: bash tests/control_profile_drill.sh
   iot-real-migration:
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/feat/iot-real-control' || github.ref == 'refs/heads/feat/iot-real-maintenance')
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/feat/iot-real-control' || github.ref == 'refs/heads/feat/iot-real-maintenance' || github.ref == 'refs/heads/feat/iot-real-dns')
     strategy:
       fail-fast: false
       matrix:
-        scenario: [success, failed-private-start, failed-public-start]
+        scenario: [success, failed-private-start, failed-public-start, dns-upgrade]
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:

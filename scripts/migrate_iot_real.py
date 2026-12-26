@@ -22,7 +22,7 @@ from scripts import bootstrap_control as b, bootstrap_pilot as h, upgrade_contro
 from scripts.upgrade_control_router import exact_file,installed_file,operation_lock,sha,FILES,NEW_BROKER,BROKER
 from control_v2 import model,iot_real_candidate as real,iot_phase_capacity as phases
 from control_v2.iot_cutover_transaction import PHASES,converge,recover
-from control_v2.iot_real_release import APPROVED_RELEASE
+from control_v2.iot_real_release import APPROVED_RELEASE, LEGACY_RELEASE, REVIEWED_RELEASES
 from infra_deploy.engine import Docker,atomic_write,NoRedirect
 from infra_deploy.protocol import decode,permitted_release,target,Rejected
 
@@ -37,22 +37,28 @@ POLICY=b.ROOT/"policy.json"
 PROFILE="personal-profile"
 DEMO_PROJECT=target(real.APP,"staging")
 OWNER_CHECK=prepare.OWNER_CHECK
-GUARDED_BROKER_SHA="65fb9adafd7d233b3afbd51038028d5f10811c9a06bb3ce8be2f2beee2d6ab10"
+LEGACY_GUARDED_BROKER_SHA="65fb9adafd7d233b3afbd51038028d5f10811c9a06bb3ce8be2f2beee2d6ab10"
+GUARDED_BROKER_SHA="d0c606bbfd39c529008b7fcd23e533d5bfeb05a75d75d8338f16917cc6ad41b0"
 
 
-def broker_bytes(active):
+def guarded_sha(release):
+    h.need(release in REVIEWED_RELEASES,"Unknown reviewed release guard")
+    return LEGACY_GUARDED_BROKER_SHA if release==LEGACY_RELEASE else GUARDED_BROKER_SHA
+
+
+def broker_bytes(active,release=APPROVED_RELEASE):
     old=(SRC/"control_v2/broker.py").read_bytes()
     h.need(sha(old)==NEW_BROKER,"Canonical original broker differs")
-    new=guard.guarded_bytes(old)
-    h.need(sha(new)==GUARDED_BROKER_SHA,"Reviewed guarded broker source differs")
+    new=guard.guarded_bytes(old,release)
+    h.need(sha(new)==guarded_sha(release),"Reviewed guarded broker source differs")
     return new if active else old
 
 
-def set_broker(active):
+def set_broker(active,release=APPROVED_RELEASE):
     """Only exact original or exact guarded bytes. Atomic mode-preserving replacement."""
-    expected=broker_bytes(active)
+    expected=broker_bytes(active,release)
     current=exact_file(BROKER,0o644)
-    h.need(sha(current) in (NEW_BROKER,GUARDED_BROKER_SHA),"Unknown broker source; refuse replacement")
+    h.need(sha(current) in (NEW_BROKER,guarded_sha(release)),"Unknown broker source; refuse replacement")
     if current!=expected:
         fd,name=tempfile.mkstemp(prefix=".broker-iot-reserve-",dir=BROKER.parent)
         try:
@@ -67,8 +73,8 @@ def set_broker(active):
     h.need(exact_file(BROKER,0o644)==expected,"Broker replacement verification failed")
 
 
-def require_guard():
-    h.need(exact_file(BROKER,0o644)==broker_bytes(True),"IoT future profile peak guard not installed")
+def require_guard(release):
+    h.need(exact_file(BROKER,0o644)==broker_bytes(True,release),"IoT future profile peak guard not installed")
 
 
 def expected_files(app):
@@ -114,9 +120,9 @@ def validates_installed(s):
     h.run(["/usr/sbin/visudo","-c"])
     for rel,mode,digest in FILES:
         want=NEW_BROKER if rel=="control_v2/broker.py" else digest
-        allowed=(NEW_BROKER,GUARDED_BROKER_SHA) if rel=="control_v2/broker.py" else (want,)
+        allowed=(NEW_BROKER,guarded_sha(s["release"])) if rel=="control_v2/broker.py" else (want,)
         h.need(sha(exact_file(installed_file(rel),mode)) in allowed and sha((SRC/rel).read_bytes())==want,"Installed broker drift")
-    broker_bytes(True)
+    broker_bytes(True,s["release"])
 
 def validate_journal(s):
     h.need(type(s) is dict and set(s)=={"version","phase","release","old_policy","old_marker","demo_sha","profile_sha","key_sha","sudo_sha"},
@@ -124,7 +130,7 @@ def validate_journal(s):
     h.need(s["version"]==1 and s["phase"] in PHASES,"Unexpected migration phase")
     p=s["old_policy"];_,old,is_new=init.policy_pair(model.data(p))
     h.need(is_new and p==old and p["max_apps"]==2 and p["memory_mib"]==1536 and p["cpu_millis"]==2000,"Unexpected reviewed demo policy")
-    h.need(s["release"]==APPROVED_RELEASE,"Journal release differs from pinned reviewed candidate")
+    h.need(s["release"] in REVIEWED_RELEASES,"Journal release differs from pinned reviewed candidate")
     real.compose_plan(p,s["release"])
     marker=s["old_marker"]
     h.need(type(marker) is dict and set(marker)=={"v","account","policy_sha256","public_key_sha256"} and marker.get("v")==2 and marker.get("account")==b.USER
@@ -200,9 +206,9 @@ class Ops:
         # Install the exact restrictive admission hotfix BEFORE policy change,
         # demo stop, or candidate startup. Drain any process that imported the
         # original broker while it was waiting for stdin; no killing processes.
-        set_broker(True)
+        set_broker(True,s["release"])
         guard.verify_no_serve_processes()
-        require_guard()
+        require_guard(s["release"])
         atomic_write(POLICY,model.data(p));atomic_write(b.MARK,model.data(marker_for(p,s["old_marker"])))
     def archive_demo_files(self,s):
         c,r=demo_locations(s)
@@ -227,7 +233,7 @@ class Ops:
         self.demo_command(s,["stop","web"])
         h.need(not any(container(self.d,x)["State"]["Running"] for x in self.demo_ids(s)),"Demo did not stop")
     def prepare_private(self,s):
-        require_guard()
+        require_guard(s["release"])
         demo_locations(s)
         snap,_=fixed_snapshot(PROFILE,narrow(s["old_policy"]))
         h.need(snap==s["profile_sha"],"Profile changed before private startup")
@@ -242,16 +248,18 @@ class Ops:
         h.need(exact_file(PUBLIC,0o600)==expected,"Public Compose drift")
         return prepare.compose_cmd(ROOT)[:-1]+[str(PUBLIC)]
     def start_public(self,s):
-        require_guard()
+        require_guard(s["release"])
         prepare.check_private_runtime(s["old_policy"],s["release"],self.d)
         expected=model.data(real.compose_plan(s["old_policy"],s["release"],public=True)[0])
         if PUBLIC.exists() or PUBLIC.is_symlink():
             h.need(self.retry and exact_file(PUBLIC,0o600)==expected,"Unexpected or drifted public plan")
         else:
             atomic_write(PUBLIC,expected)
+        print("PUBLIC START: waiting for exact app, Mongo and MQTT health (up to 300s).",flush=True)
         self.d.run(self.public_cmd(s)+["up","-d","--wait","--wait-timeout","300","--no-build","--pull","never"],360)
+        print("PUBLIC HEALTH PASS: validating owner, HTTPS marker and MQTT TLS.",flush=True)
     def verify_public(self,s):
-        require_guard()
+        require_guard(s["release"])
         pre.verify_provisioning(ROOT)
         expected=real.compose_plan(s["old_policy"],s["release"],public=True)[0]["services"]
         seen=set()
@@ -287,7 +295,7 @@ class Ops:
         with socket.create_connection(("127.0.0.1",8883),timeout=8) as sock:
             with ctx.wrap_socket(sock,server_hostname=real.DOMAIN):pass
     def verify_commit(self,s):
-        require_guard()
+        require_guard(s["release"])
         c,r=demo_locations(s);h.need(c==BACK_CONFIG and r==BACK_STATE,"Demo archive incomplete")
         h.need(exact_file(POLICY,0o600)==model.data(narrow(s["old_policy"])) and exact_file(b.MARK,0o600)==model.data(marker_for(narrow(s["old_policy"]),s["old_marker"])),"Reserved quota policy drift")
         h.need(not any(container(self.d,x)["State"]["Running"] for x in self.demo_ids(s)),"Demo route still active")
@@ -351,7 +359,7 @@ class Ops:
         route_probe(s["old_policy"]["aliases"][PROFILE]["domain"],"/health",ref_marker(rel["images"]["web"]))
         # Restore the original broker only AFTER the old policy and exact
         # demo route are healthy, and real candidate services stopped/withdrawn.
-        set_broker(False)
+        set_broker(False,s["release"])
     def set_profile_snapshot(self,s):
         p=decode(exact_file(POLICY,0o600))
         h.need(p in (s["old_policy"],narrow(s["old_policy"])),"Unknown profile reservation")
@@ -381,7 +389,7 @@ def retry_preview(s,docker):
     p=s["old_policy"]
     h.need(exact_file(POLICY,0o600)==model.data(p)
            and exact_file(b.MARK,0o600)==model.data(s["old_marker"])
-           and exact_file(BROKER,0o644)==broker_bytes(False),"Original broker or policy not restored")
+           and exact_file(BROKER,0o644)==broker_bytes(False,s["release"]),"Original broker or policy not restored")
     c,r=demo_locations(s)
     h.need(c==DEMO_CONFIG and r==DEMO_STATE,"Demo metadata not fully restored")
     snap,profile_release=fixed_snapshot(PROFILE,p)
@@ -424,6 +432,19 @@ def apply_retry(s,ops):
     save(state)
     return converge(state,ops,save)
 
+def require_settled_dns_transition():
+    """Do not consume a mixed release/Compose journal after interrupted upgrade."""
+    path=ROOT/"dns-candidate-transition.json"
+    if not (path.exists() or path.is_symlink()): return
+    t=decode(exact_file(path,0o600))
+    h.need(type(t) is dict and set(t)=={"version","phase","old_state","public_present","hashes","provision_sha","storage"}
+           and t["version"]==1 and t["phase"] in ("completed","restored"),
+           "DNS candidate transition not settled; rerun its admin recovery command")
+    s=decode(exact_file(STATE,0o600))
+    expected=APPROVED_RELEASE if t["phase"]=="completed" else LEGACY_RELEASE
+    h.need(type(s) is dict and s.get("release")==expected and t["old_state"].get("release")==LEGACY_RELEASE,
+           "DNS candidate transition release and cutover journal differ")
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--release");p.add_argument("--image");p.add_argument("--apply",action="store_true");p.add_argument("--rollback",action="store_true")
@@ -436,6 +457,7 @@ def main():
         h.need((b.STATE/"lock").is_file(),"Existing control lock required")
         os.umask(0o077)
         with operation_lock(False):
+            require_settled_dns_transition()
             docker=Docker(config_dir=str(b.ROOT/"registry"))
             if args.rollback:
                 h.need(not args.retry,"Rollback and retry are mutually exclusive")
@@ -452,12 +474,14 @@ def main():
                     print("PLAN: stop only exact real IoT services and restore recorded demo; preserve all data.");return
                 ops=Ops(docker);ops.set_profile_snapshot(state);recover(state,ops,save)
                 print("ROLLBACK PASS: exact demo restored; real volumes retained.");return
-            release=APPROVED_RELEASE
+            # Existing rollback and completed deployments retain their own
+            # exact release guard and plans until the dedicated admin transition.
+            existing=STATE.exists() or STATE.is_symlink()
+            state=validate_journal(decode(exact_file(STATE,0o600))) if existing else None
+            release=state["release"] if existing else APPROVED_RELEASE
             h.need(not args.release or args.release==release["release"],"Source differs from pinned reviewed release")
             h.need(not args.image or args.image==release["images"]["app"],"Image differs from pinned reviewed digest")
-            if STATE.exists() or STATE.is_symlink():
-                state=validate_journal(decode(exact_file(STATE,0o600)))
-                h.need(state["release"]==release,"Known deployment differs")
+            if existing:
                 if args.retry:
                     ops=retry_preview(state,docker)
                     if not args.apply:

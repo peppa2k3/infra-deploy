@@ -115,3 +115,30 @@ attempt. This retries the same exact image, preserving credentials and
 real data; it never adopts arbitrary resources. If it fails, the exact
 demo is restored again. Failure output includes a bounded phase and
 candidate state/health/exit/OOM flags, not credentials or raw logs.
+
+## Existing rolled-back legacy DNS candidate
+
+The qualified-DNS candidate avoids shorthand `mongo` and `mosquitto` names
+on a shared network. It targets the exact project container names, which
+remain on the private IoT network. The app release and its fixed plan are
+reviewed together; no other workload, DB role, TLS key or resource cap changes.
+
+For an existing **legacy** `rolled_back` journal and stopped candidate, first
+preview the stopped-app transition:
+
+    sudo /usr/bin/python3 -I -B scripts/upgrade_iot_dns_candidate.py
+
+If validation passes, the administrator may apply the upgrade. It pulls the
+new reviewed digest and recreates only the stopped stateless app without
+starting it. Original Mongo/MQTT container identities, mounts, secrets and
+volume data are preserved. The prior rollback journal remains in the
+root-only DNS transition journal. Demo and profile continue to serve.
+
+    sudo /usr/bin/python3 -I -B scripts/upgrade_iot_dns_candidate.py --apply
+
+Then use the normal `--retry` preview followed by the explicitly approved
+`--retry --apply --approve-public-mqtt --approve-demo-downtime`. If an upgrade
+is interrupted, retry its exact `--apply` command; if returning to the
+legacy stopped deployment is necessary, use that tool's `--apply --rollback`
+**before** running the cutover retry. While the upgrade journal is partial,
+ordinary migration refuses to consume mixed metadata.
