@@ -140,20 +140,27 @@ assert len(raw)>10
 PY
   backend="$("${compose[@]}" ps -q backend)"
   # Real Mongo transaction against restricted app user; no URI in argv or logs.
+  phase=first; [[ ! -e "$work/txn-seen" ]] || phase=persist
   docker exec "$backend" node --input-type=module -e '
     import mongoose from "mongoose";
     try {
       await mongoose.connect(process.env.MONGODB_URI,{serverSelectionTimeoutMS:5000});
       const db=mongoose.connection.db;
       const c=db.collection("infra_ci_persistence");
-      if (!(await c.findOne({_id:"fixture"}))) {
+      const existing=await c.findOne({_id:"fixture"});
+      if (process.argv[1]==="first") {
+        if (existing) throw Error("Unexpected preexisting record");
         const session=await mongoose.startSession();
         await session.withTransaction(async()=>{await c.insertOne({_id:"fixture",value:1},{session})});
         await session.endSession();
-      } else if ((await c.findOne({_id:"fixture"})).value!==1) throw Error("Persistence lost");
+      } else if (!existing || existing.value!==1) throw Error("Persistence lost");
+      let denied=false;
+      try { await db.admin().command({usersInfo:1}); } catch(e) { denied=e.code===13; }
+      if (!denied) throw Error("App user unexpectedly has Mongo admin privilege");
       await mongoose.disconnect();
     } catch (_) { process.exit(1); }
-  '
+  ' "$phase"
+  touch "$work/txn-seen"
   mongo="$("${compose[@]}" ps -q mongo)"
   docker exec "$mongo" mongosh --quiet --nodb --eval '
     try {
