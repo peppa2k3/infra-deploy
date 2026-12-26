@@ -10,8 +10,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = 'peppa2k3/infra-control'
 if ($VpsHost -notmatch '\A[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}\z') { throw 'Invalid SSH host (no user, scheme or port here)' }
-$gh = (Get-Command gh -CommandType Application -ErrorAction Stop).Source
-$sshKeygen = (Get-Command ssh-keygen -CommandType Application -ErrorAction Stop).Source
+$gh = (Get-Command gh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+$sshKeygen = (Get-Command ssh-keygen -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 $keyPath = (Resolve-Path -LiteralPath $PrivateKeyPath).ProviderPath
 $pinPath = (Resolve-Path -LiteralPath $KnownHostsPath).ProviderPath
 if ((Get-Item -LiteralPath $keyPath).Length -gt 32768 -or (Get-Content -LiteralPath $keyPath -TotalCount 1) -ne '-----BEGIN OPENSSH PRIVATE KEY-----') {
