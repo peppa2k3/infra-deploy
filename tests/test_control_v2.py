@@ -161,6 +161,14 @@ class TemplateTests(unittest.TestCase):
             if name!="web": self.assertNotIn("proxy",svc["networks"])
         self.assertNotIn("OWNER_PASSWORD",s["web"]["environment"])
         self.assertNotIn("DB_ADMIN_PASSWORD",json.dumps(s["web"]["environment"]))
+    def test_exact_sudo_rule_display(self):
+        from scripts.bootstrap_control import sole_sudo_rule
+        prefix="    (root) NOPASSWD: /usr/local/sbin/infra-control-host"
+        for suffix in (' ""',r' \"\"'):
+            self.assertTrue(sole_sudo_rule(prefix+suffix))
+        for suffix in ("", " *", ' ""\n    (ALL) ALL', ' "", /usr/bin/docker'):
+            self.assertFalse(sole_sudo_rule(prefix+suffix))
+
     def test_rule_guard(self):
         self.assertTrue(rule_disjoint('Host("other.example") && PathPrefix(\x60/blog\x60)',"profile.example"))
         for s in ('Host("profile.example")','HostRegexp(\x60.*\x60)','!Host("other.example")',

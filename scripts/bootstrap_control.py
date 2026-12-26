@@ -39,6 +39,14 @@ def check_user():
     return True
 
 
+def sole_sudo_rule(output):
+    # sudo 1.9 escapes empty argv quotes in list mode. Never accept a bare
+    # command path here: that sudoers form permits arbitrary arguments.
+    lines=[x.strip() for x in output.splitlines() if x.lstrip().startswith("(")]
+    expected='(root) NOPASSWD: /usr/local/sbin/infra-control-host ""'
+    return len(lines)==1 and lines[0].replace(r'\"\"','""')==expected
+
+
 def install(p,key,apply):
     h.need(os.geteuid()==0,"Run with sudo from a reviewed, pinned admin checkout")
     h.need(not p["owner_email"].lower().endswith(".invalid"), "Set a real owner email on the host")
@@ -94,9 +102,7 @@ def install(p,key,apply):
         h.need(check_user(),"Failed to create isolated user")
     for path,(content,mode) in files.items(): h.install_file(path,content,mode)
     h.run(["/usr/sbin/visudo","-c"]); check_ssh()
-    allowed=[s.strip() for s in h.run(["/usr/bin/sudo","-l","-U",USER]).splitlines() if s.lstrip().startswith("(")]
-    h.need(allowed in (['(root) NOPASSWD: /usr/local/sbin/infra-control-host ""'],
-                       ['(root) NOPASSWD: /usr/local/sbin/infra-control-host']),
+    h.need(sole_sudo_rule(h.run(["/usr/bin/sudo","-l","-U",USER])),
            "Unexpected effective sudo commands; refusing to install key")
     h.install_file(keypath,keyline,0o644)
     print("BOOTSTRAP PASS: set private control repo secrets once. No workload has been deployed.")

@@ -35,6 +35,8 @@ p=Path(sys.argv[1]);spec=json.loads((p/'manifest.json').read_bytes())
 rel={"release":"a"*40,"images":{"web":os.environ["DEPLOY_IMAGE_WEB"],"migrate":os.environ["DEPLOY_IMAGE_MIGRATE"]}}
 validate_compose(json.loads((p/'render.json').read_bytes()),spec,rel,"infra-personal-profile-staging")
 PY
+# The real broker calls compose pull before --pull never. Preload the fixed DB image in this local contract fixture.
+docker pull "$(python3 -c 'from control_v2.model import PG; print(PG)')" >/dev/null
 # CI contract test uses local copies of both real images; the installed broker only accepts GHCR digests.
 for release in a b a; do
   export DEPLOY_IMAGE_WEB=profile-fixture/web:$release DEPLOY_IMAGE_MIGRATE=profile-fixture/migrate:$release
