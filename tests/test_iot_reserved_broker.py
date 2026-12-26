@@ -103,6 +103,12 @@ class Guard(unittest.TestCase):
         self.write(self.root/"policy.json",OLD);self.write(self.root/"installation.json",self.m)
         with self.assertRaisesRegex(Rejected,"rollback state uncertain"):self.b.handle(Q)
         self.d.real_ids=[];self.b.handle(Q)
+    def test_release_guard_is_identical_after_canonical_json_roundtrip(self):
+        from control_v2.iot_real_release import REVIEWED_RELEASES
+        from infra_deploy.protocol import decode
+        for ref in REVIEWED_RELEASES:
+            self.assertEqual(guarded_bytes(SOURCE.read_bytes(),ref),
+                             guarded_bytes(SOURCE.read_bytes(),decode(m.data(ref))))
     def test_transform_rejects_source_drift(self):
         with self.assertRaises(ValueError):guarded_bytes(SOURCE.read_bytes()+b"\n")
 

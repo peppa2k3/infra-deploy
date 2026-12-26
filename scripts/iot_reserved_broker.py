@@ -83,6 +83,9 @@ GUARD = '''
 
 def guarded_bytes(old,release=APPROVED_RELEASE):
     if release not in REVIEWED_RELEASES: raise ValueError("Unreviewed IoT reservation release")
+    # Journals serialize sorted JSON keys. Always render the authoritative
+    # reviewed constant's insertion order, never a parsed dictionary repr.
+    release=next(ref for ref in REVIEWED_RELEASES if ref==release)
     if hashlib.sha256(old).hexdigest()!=OLD_SHA:
         raise ValueError("Canonical control broker differs")
     s=old.decode("utf-8")
