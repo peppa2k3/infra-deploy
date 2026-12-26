@@ -166,7 +166,14 @@ PYFAIL
   docker volume inspect infra-iot-platform-real-v1_mongo infra-iot-platform-real-v1_mqtt >/dev/null
   echo "PASS: injected actual candidate failure restored exact demo, broker, profile containers and retained real volumes"
   runtime_hash="$(sudo sha256sum /etc/infra-control-v2/iot-real/runtime.env | awk '{print $1}')"
-  sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py --retry
+  if ! sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py --retry; then
+    # Disposable fixture only: project mount destinations, not bind sources,
+    # env or secrets. Diagnose upstream image-declared anonymous volumes.
+    for cid in $(docker ps -aq --filter label=com.docker.compose.project=infra-iot-platform-real-v1); do
+      docker inspect --format '{{.Name}} {{range .Mounts}}{{.Type}}:{{.Destination}} {{end}}' "$cid"
+    done
+    exit 1
+  fi
   [[ "$(curl --noproxy '*' -fsS -D - -o /dev/null https://iot.techreview.io.vn/ | awk 'tolower($0) ~ /^x-infra-staging-revision:/ {gsub(/\r/,"");print $2}')" == "$before" ]]
   sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py --retry --apply --approve-public-mqtt --approve-demo-downtime
   [[ "$(sudo sha256sum /etc/infra-control-v2/iot-real/runtime.env | awk '{print $1}')" == "$runtime_hash" ]]

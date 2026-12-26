@@ -9,7 +9,7 @@ from test_iot_real_candidate import P,REL
 
 class Docker:
     def __init__(self):
-        self.objects={kind:{} for kind in ("container","volume","network")}
+        self.objects={kind:{} for kind in ("container","volume","network","image")}
         self.users={}
     def run(self,args,timeout):
         if args[:2]==["inspect","--type"]:
@@ -29,6 +29,8 @@ def fixture(names):
                 "Labels":{retry.PROJECT_LABEL:retry.PROJECT,"com.docker.compose.network":n}}
     for i,service in enumerate(names,1):
         config=expected[service]
+        image_id="sha256:"+str(i)*64
+        d.objects["image"][config["image"]]={"Id":image_id,"Config":{"Volumes":{}}}
         name=retry.PROJECT+"-"+service+"-1";cid=str(i)*64
         mem,cpu=retry.real.CAPS[service];mounts=[]
         for v in config.get("volumes",[]):
@@ -39,7 +41,7 @@ def fixture(names):
                   "Labels":{retry.PROJECT_LABEL:retry.PROJECT,"com.docker.compose.volume":n}}
                 d.users["volume="+vol]=[cid]
             else: mounts.append({"Type":"bind","Source":v["source"],"Destination":v["target"],"RW":False})
-        d.objects["container"][name]={"Name":"/"+name,"Id":cid,"Config":{"Image":config["image"],"Labels":{
+        d.objects["container"][name]={"Name":"/"+name,"Id":cid,"Image":image_id,"Config":{"Image":config["image"],"Labels":{
             retry.PROJECT_LABEL:retry.PROJECT,retry.SERVICE_LABEL:service,"com.docker.compose.oneoff":"False",
             "com.docker.compose.container-number":"1","traefik.enable":"false"}},
             "HostConfig":{"Memory":mem*1024*1024,"NanoCpus":cpu*1000000,"PidsLimit":config["pids_limit"],
@@ -57,6 +59,18 @@ class Retry(unittest.TestCase):
         for names in ([],["mongo"],["app","mongo","mosquitto"]):
             d=fixture(names)
             self.assertEqual(len(self.check(d)["containers"]),len(names))
+    def test_exact_pinned_image_declared_anonymous_volumes(self):
+        d=fixture(["mongo","mosquitto"])
+        for i,(svc,dest) in enumerate((("mongo","/data/configdb"),("mosquitto","/mosquitto/log")),1):
+            obj=d.objects["container"][retry.PROJECT+"-"+svc+"-1"]
+            vol=str(i+3)*64
+            d.objects["image"][obj["Config"]["Image"]]["Config"]["Volumes"]={dest:{}}
+            obj["Mounts"].append({"Type":"volume","Name":vol,"Destination":dest})
+            d.objects["volume"][vol]={"Name":vol,"Driver":"local","Options":None,"Labels":None}
+            d.users["volume="+vol]=[obj["Id"]]
+        self.check(d)
+        d.objects["container"][retry.PROJECT+"-mosquitto-1"]["Mounts"][-1]["Destination"]="/not-declared"
+        with self.assertRaises(h.Refused):self.check(d)
     def test_drift_and_foreign(self):
         for change in (
             lambda d: d.objects["container"][retry.PROJECT+"-app-1"]["State"].update(Running=True),

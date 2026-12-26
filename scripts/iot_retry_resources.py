@@ -82,7 +82,15 @@ def validate_stopped_candidate(policy,release,docker,root=Path(real.BASE)):
         actual={}
         binds={v["target"]:v["source"] for v in config.get("volumes",[]) if type(v) is dict}
         actual_binds={}
-        anonymous=set()
+        image=inspect(docker,"image",config["image"])
+        h.need(image.get("Id")==o.get("Image") and type(image.get("Id")) is str
+               and re.fullmatch(r"sha256:[0-9a-f]{64}",image["Id"]),
+               "Candidate image identity differs from pinned local digest")
+        declared=image.get("Config",{}).get("Volumes") or {}
+        h.need(type(declared) is dict and all(type(dest) is str and dest.startswith("/") for dest in declared),
+               "Unexpected pinned image volume declaration")
+        declared_anon=set(declared)-set(binds)-set(wanted.values())
+        anonymous={}
         for m in o.get("Mounts",[]):
             if m.get("Type")=="bind":
                 dest=m.get("Destination")
@@ -95,16 +103,22 @@ def validate_stopped_candidate(policy,release,docker,root=Path(real.BASE)):
                     h.need(v not in actual and m.get("Destination")==wanted[v],"Unexpected candidate named data mount")
                     actual[v]=m
                 else:
-                    # The official Mongo image declares this anonymous configdb
-                    # volume. Allow only its intended mount, never another
-                    # project's named or namespace-prefixed volume.
-                    h.need(service=="mongo" and m.get("Destination")=="/data/configdb"
-                         and type(v) is str and re.fullmatch(r"[0-9a-f]{64}",v) and not anonymous,
+                    # Upstream pinned image-declared VOLUME paths may create
+                    # anonymous local volumes (Mongo configdb, broker logs,
+                    # etc.). Only the exact image metadata may authorize them,
+                    # and the volume must be exclusive to this exact container.
+                    dest=m.get("Destination")
+                    h.need(dest in declared_anon and dest not in anonymous.values()
+                         and type(v) is str and re.fullmatch(r"[0-9a-f]{64}",v) and v not in anonymous,
                          "Unexpected candidate volume mount")
-                    anonymous.add(v)
+                    anonymous[v]=dest
             else:
                 h.need(False,"Unexpected candidate mount type")
         for v in anonymous:
+            vol=inspect(docker,"volume",v)
+            vl=vol.get("Labels") or {}
+            h.need(vol.get("Name")==v and vol.get("Driver")=="local" and not vol.get("Options")
+                   and not vl.get(PROJECT_LABEL),"Unexpected anonymous candidate volume ownership")
             users=set(docker.run(["ps","-aq","--no-trunc","--filter","volume="+v],30).splitlines())
             h.need(users=={cid},"Unexpected anonymous candidate volume attachment")
         h.need(actual_binds==binds and set(actual)==set(wanted),"Missing candidate named volume mount")
