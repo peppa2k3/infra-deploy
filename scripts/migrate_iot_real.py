@@ -240,6 +240,21 @@ class Ops:
         validate_journal(s)
         # Exact project/service/image matching before stop, no deleted data.
         prepare.guarded_stop(s["old_policy"],self.d,ROOT)
+        if PUBLIC.exists() or PUBLIC.is_symlink():
+            # Stopped public-labelled containers would still collide with the
+            # conservative old broker's all-container route guard. Recreate
+            # only the exact candidate services in the private configuration,
+            # WITHOUT starting them or removing any volume/image.
+            self.public_cmd(s) # refuse a drifted public file
+            self.d.run(prepare.compose_cmd(ROOT)+["up","--no-start","--no-build","--pull","never","app","mosquitto"],360)
+        expected=real.compose_plan(s["old_policy"],s["release"])[0]["services"]
+        for cid in project_ids(self.d,real.PROJECT):
+            obj=container(self.d,cid);labels=obj["Config"]["Labels"];name=labels.get("com.docker.compose.service")
+            h.need(name in expected and obj["Config"]["Image"]==expected[name]["image"] and not obj["State"]["Running"]
+                   and labels.get("traefik.enable")=="false"
+                   and not any(k.startswith("traefik.http.") or k.startswith("traefik.tcp.") for k in labels)
+                   and not any((obj["HostConfig"].get("PortBindings") or {}).values()),
+                   "Candidate still has a running or public-labelled service after withdrawal")
     def restore_demo_files(self,s):
         c,r=demo_locations(s)
         if c==BACK_CONFIG:swap_dir(c,DEMO_CONFIG)
@@ -261,6 +276,9 @@ class Ops:
         h.need(not any(container(self.d,x)["State"]["Running"] for x in project_ids(self.d,real.PROJECT)),"Real candidate still running")
         snap,rel=fixed_snapshot(PROFILE,s["old_policy"])
         h.need(snap==self.profile_before_rollback,"Profile changed during rollback")
+        from control_v2.broker import Broker
+        old_broker=Broker(root=b.ROOT,state=b.STATE,docker=self.d)
+        old_broker.check_routes(old_broker.enrolled(real.APP),True)
         route_probe(s["old_policy"]["aliases"][PROFILE]["domain"],"/health",ref_marker(rel["images"]["web"]))
     def set_profile_snapshot(self,s):
         p=decode(exact_file(POLICY,0o600))

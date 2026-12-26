@@ -47,8 +47,25 @@ sudo /usr/bin/python3 -I -B "$repo/scripts/bootstrap_control.py" --policy "$work
 sudo /usr/bin/python3 - "$repo" <<'PY'
 import sys
 sys.path.insert(0,sys.argv[1])
-from control_v2.broker import Broker
+from control_v2.broker import Broker,VerifiedController
 from scripts.preflight_control_iot_real import DEMO_RELEASE
+from urllib.request import Request,ProxyHandler,build_opener
+from infra_deploy.engine import NoRedirect
+import time,subprocess
+original=VerifiedController.check_route
+def diagnostic(self,url,timeout):
+    # The production verifier still decides success. Print only public fixture
+    # HTTP status, revision marker and TLS failure type if route is not ready.
+    try:
+        with build_opener(ProxyHandler({}),NoRedirect()).open(Request(url+"?infra_check=0123456789abcdef"),timeout=5) as r:
+            print("fixture initial HTTPS",url,r.status,"marker",r.headers.get("X-Infra-Staging-Revision"),"expected",self.route_mark,flush=True)
+    except Exception as e: print("fixture initial HTTPS",url,type(e).__name__,str(e)[:250],flush=True)
+    try: return original(self,url,timeout)
+    except Exception:
+        subprocess.run(["curl","--noproxy","*","--max-time","8","-sS","-D","-","-o","/dev/null",url+"?infra_check=0123456789abcdef"],check=False)
+        subprocess.run(["docker","logs","--tail","20","traefik"],check=False)
+        raise
+VerifiedController.check_route=diagnostic
 b=Broker()
 profile={"v":2,"env":"staging","app":"personal-profile"}
 iot={"v":2,"env":"staging","app":"iot-platform"}
