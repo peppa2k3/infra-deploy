@@ -14,10 +14,10 @@ Hai template cố định:
 
 ## Chuẩn bị một lần
 
-1. Repo private `peppa2k3/infra-control`, bảo vệ main và quyền duyệt code/workflow. Không trao key broker cho workflows ở repo app. Không dùng runner trực tiếp trên VPS. Cân nhắc yêu cầu review ở Environment `staging-control`.
+1. Repo private `peppa2k3/infra-control`, bảo vệ main và quyền duyệt code/workflow. Không trao key broker cho workflows ở repo app. Không dùng runner trực tiếp trên VPS. Chỉ owner và người thật sự tin cậy có quyền ghi; workflow không dùng PR. Dùng repository secrets trong private control repo để tương thích GitHub Free. Khi gói/quy trình hỗ trợ, có thể thêm Environment gate riêng (v2 vẫn chỉ staging).
 2. Dành riêng DNS zone staging: ví dụ wildcard A `*.staging.techreview.io.vn` trỏ VPS và bản ghi A riêng cho `profile.techreview.io.vn`. Kiểm tra cả AAAA/CNAME, DNS proxy và đường HTTPS từ VPS. DNS không cần token nếu dùng wildcard + alias đã tạo; nếu muốn quản lý từng record bằng API, tích hợp provider sau khi chủ sở hữu chọn provider/quyền zone cụ thể. Không cấp credential toàn tài khoản. Wildcard DNS **không** tự cấp wildcard TLS; Traefik vẫn xin chứng chỉ từng host.
 3. Xác minh network thật của Traefik, entrypoint HTTPS, resolver, các router Docker và nguồn file/ngoài Docker. VPS 2 vCPU/3.8 GiB: mặc định tối đa 2 app, tất cả service mới cộng lại tối đa 1536 MiB/2 CPU, yêu cầu còn ít nhất 4 GiB đĩa ở cả config/state/Docker root và 512 MiB RAM dự phòng. Endpoint phải trả trực tiếp 2xx (không redirect) qua HTTPS, cert hợp lệ ở system trust. Không xóa image/volume để lấy chỗ.
-4. Tạo một key Ed25519 mới cho **private control repo**, lưu private trong GitHub Environment, chỉ đưa .pub lên VPS. Không dùng key pilot hoặc tài khoản deploy có group docker. Tách biệt với GHCR read-only credential.
+4. Tạo một key Ed25519 mới cho **private control repo**, lưu private trong Actions repository secret của private control repo, chỉ đưa .pub lên VPS. Không dùng key pilot hoặc tài khoản deploy có group docker. Tách biệt với GHCR read-only credential.
 5. Trên VPS dùng checkout thuộc admin ở commit đã xác minh (không chạy từ cây người khác có quyền sửa). Tạo bản sao `examples/control/policy.json` riêng **ngoài repo**. Thay owner email thật, xác nhận toàn bộ alias/zone/Traefik/quota/prefix. `replace-me@example.invalid` bị từ chối. Chỉ cài nếu domain alias thật sự dành cho staging, không chuyển website hiện hữu.
 
 ```bash
@@ -32,7 +32,7 @@ sudo -l -U infra-ci-control
 Cài mới dưới /etc/infra-control-v2, /var/lib/infra-control-v2, /usr/local/lib/infra-control-v2 và hai wrapper riêng. Không ghi đè controller/SSH user của pilot. Marker+so sánh byte/mode cho phép retry **cùng** bản cài, key, policy; drift hoặc installation khác bị từ chối. Khi nâng cấp/đổi policy hoặc key thực hiện theo quy trình operator có backup; không tự chỉnh từ CI.
 
 6. GHCR: nếu 2 package private, admin dùng tài khoản máy pull-only đăng nhập root config riêng **một lần**: `sudo docker --config /etc/infra-control-v2/registry login ghcr.io`. Cấp read:packages phù hợp package; không cung cấp PAT cho broker hay chat. Không tự đổi private → public. Test pull từng digest chuẩn trên VPS trước khi bật deploy.
-7. Copy skeleton từ `examples/private-control/` vào private repo, không nhúng secret. Cấu hình 4 Environment secrets như README ở đó. Verify host public-key line từ console tin cậy đúng `hostname keytype base64` hoặc `[host]:port keytype base64`, không dùng keyscan chưa xác minh. Mặc định không gửi intent thật. Khi DNS/quota/route/registry/secrets/enrollment đều sẵn sàng mới đặt repository variable `CONTROL_STAGING_ENABLED=true`.
+7. Copy skeleton từ `examples/private-control/` vào private repo, không nhúng secret. Cấu hình 4 repository Actions secrets như README ở đó (có helper PowerShell tùy chọn để nhập một lần qua GitHub CLI). Verify host public-key line từ console tin cậy đúng `hostname keytype base64` hoặc `[host]:port keytype base64`, không dùng keyscan chưa xác minh. Mặc định không gửi intent thật. Khi DNS/quota/route/registry/secrets/enrollment đều sẵn sàng mới đặt repository variable `CONTROL_STAGING_ENABLED=true`.
 
 ## Deploy dự án profile
 

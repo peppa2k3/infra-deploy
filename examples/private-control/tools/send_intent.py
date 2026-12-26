@@ -31,7 +31,7 @@ def main():
         for file,name in ((key,"KEY"),(pin,"PIN")):
             secret=os.environ.pop(name)
             if not secret.strip() or len(secret)>32768: raise ValueError("Missing or oversized SSH configuration")
-            file.write_text(secret.rstrip()+"\n"); file.chmod(0o600)
+            file.write_text(secret.replace("\r\n","\n").rstrip()+"\n"); file.chmod(0o600)
         lookup=host if int(port)==22 else "["+host+"]:"+port
         env={"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","HOME":d}
         subprocess.run(["ssh-keygen","-F",lookup,"-f",str(pin)],env=env,check=True,stdout=subprocess.DEVNULL)

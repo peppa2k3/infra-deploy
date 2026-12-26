@@ -17,6 +17,8 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -m unittest discover -s tests -p 'test_*.py' -v
+      - name: PowerShell setup helper (mock GitHub, disposable keys)
+        run: bash tests/control_workstation_drill.sh
       - run: |
           sh -n bin/infra-control-key
           sh -n bin/infra-control-host

@@ -91,6 +91,11 @@ class BrokerTests(unittest.TestCase):
         self.b.handle(PROFILE); self.assertEqual(raw,runtime.read_bytes())
         outputs=json.dumps(result).encode()+ (self.state/"audit.jsonl").read_bytes()
         for line in raw.splitlines(): self.assertNotIn(line.split(b"=",1)[1],outputs)
+    def test_secret_drift_preserves_enrollment(self):
+        self.b.handle(PROFILE); p=self.b.apps/"personal-profile/staging/runtime.env"
+        lines=p.read_text().splitlines(); lines[0]="DB_ADMIN_PASSWORD="+"a"*64; p.write_text("\n".join(lines)+"\n")
+        with self.assertRaisesRegex(Rejected,"Runtime drift"): self.b.handle(PROFILE)
+
     def test_drift_fail_closed(self):
         self.b.handle(E); p=self.b.apps/APP/"staging/compose.yml"; p.write_bytes(b"{}")
         with self.assertRaisesRegex(Rejected,"drift"): self.b.handle({**Q,"op":"status"})

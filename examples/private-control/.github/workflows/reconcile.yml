@@ -12,7 +12,7 @@ concurrency:
 jobs:
   apply:
     if: vars.CONTROL_STAGING_ENABLED == 'true' && github.event.repository.private == true && github.repository == 'peppa2k3/infra-control' && github.ref == 'refs/heads/main'
-    environment: staging-control
+    # Dedicated private repo: repository secrets work on GitHub Free. No PR trigger.
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:

@@ -46,7 +46,8 @@ sudo /usr/sbin/sshd -t -f "$work/sshd_config"
 sudo /usr/sbin/sshd -f "$work/sshd_config"
 mkdir -p "$work/private/requests"; cd "$work/private"
 export HOST=127.0.0.1 PORT=22842 KEY PIN
-KEY="$(cat "$work/key")"
+# Include Windows CRLF to exercise the workstation-to-runner key handoff.
+KEY="$(sed 's/$/\r/' "$work/key")"
 PIN="$(printf '[127.0.0.1]:22842 %s' "$(awk '{print $1,$2}' "$work/hostkey.pub")")"
 run(){ python3 -I -B "$repo/examples/private-control/tools/send_intent.py"; }
 python3 - "$work" <<'PY'

@@ -108,7 +108,10 @@ class Broker:
         c,m = render(self.spec,b)
         for name,obj in (("compose.yml",c),("manifest.json",m)):
             require(read_small(cfg/name,self.uid) == data(obj), "Host template drift; operator review required")
-        raw = read_small(cfg/"runtime.env",self.uid,4096).decode("ascii")
+        runtime = read_small(cfg/"runtime.env",self.uid,4096)
+        require(read_small(cfg/"runtime.sha256",self.uid,128) == (hashlib.sha256(runtime).hexdigest()+"\n").encode(),
+                "Runtime drift; operator review required")
+        raw = runtime.decode("ascii")
         if b["template"] == "profile-pg-v1":
             fields = raw.splitlines()
             names = ("DB_ADMIN_PASSWORD","APP_PASSWORD","AUTH_SECRET","OWNER_PASSWORD")
@@ -191,7 +194,8 @@ class Broker:
         try:
             cfg=tmp/ENV; cfg.mkdir(mode=0o700)
             for path,content in ((tmp/"binding.json",data(b)),(cfg/"compose.yml",data(compose)),
-                                 (cfg/"manifest.json",data(manifest)),(cfg/"runtime.env",runtime.encode())):
+                                 (cfg/"manifest.json",data(manifest)),(cfg/"runtime.env",runtime.encode()),
+                                 (cfg/"runtime.sha256",(hashlib.sha256(runtime.encode()).hexdigest()+"\n").encode())):
                 atomic_write(path,content)
             os.rename(tmp,self.apps/app)
             fd=os.open(self.apps,os.O_RDONLY|os.O_DIRECTORY)
