@@ -1,0 +1,22 @@
+[
+  {
+    "v": 2,
+    "env": "staging",
+    "op": "enroll",
+    "app": "personal-profile",
+    "repo": "profile_personal",
+    "template": "profile-pg-v1"
+  },
+  {
+    "v": 2,
+    "env": "staging",
+    "op": "deploy",
+    "app": "personal-profile",
+    "expected": null,
+    "release": "1002ab66269c7784e0d04e6fd12a4818effb07ec",
+    "images": {
+      "web": "ghcr.io/peppa2k3/profile_personal/web@sha256:4f4a9a21866ac5b8e5d1df32055ff62c13ce0d5b26a26a39fffd4ee8b39183b0",
+      "migrate": "ghcr.io/peppa2k3/profile_personal/migrate@sha256:8763a783c45f5ee024747426b369540a12501c367ac3fd7f9b251a042c26154e"
+    }
+  }
+]

@@ -1,0 +1,42 @@
+name: Typed staging broker checks
+on:
+  push:
+    branches: [feat/typed-staging-control-v2, main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  unit:
+    strategy:
+      matrix:
+        os: [ubuntu-22.04, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tests -p 'test_*.py' -v
+      - run: |
+          sh -n bin/infra-control-key
+          sh -n bin/infra-control-host
+          bash -n tests/control_ssh_drill.sh
+          bash -n tests/control_proxy_fixture.sh
+          bash -n tests/control_profile_drill.sh
+          git diff --check
+  transport-and-web:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: bash tests/control_ssh_drill.sh
+  profile-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: bash tests/control_profile_drill.sh

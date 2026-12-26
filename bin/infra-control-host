@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+[ "$#" -eq 0 ] || exit 2
+exec /usr/bin/python3 -I -B /usr/local/lib/infra-control-v2/control_v2/serve.py

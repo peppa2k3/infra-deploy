@@ -1,0 +1,26 @@
+{
+  "version": 2,
+  "owner": "peppa2k3",
+  "zone": "techreview.io.vn",
+  "staging_zone": "staging.techreview.io.vn",
+  "repo_prefix": "staging-",
+  "aliases": {
+    "personal-profile": {
+      "repo": "profile_personal",
+      "template": "profile-pg-v1",
+      "domain": "profile.techreview.io.vn"
+    }
+  },
+  "proxy": {
+    "container": "traefik",
+    "network": "traefik",
+    "entrypoint": "websecure",
+    "resolver": "le"
+  },
+  "owner_email": "replace-me@example.invalid",
+  "max_apps": 2,
+  "memory_mib": 1536,
+  "cpu_millis": 2000,
+  "reserve_mib": 512,
+  "min_free_mib": 4096
+}

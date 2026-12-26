@@ -58,3 +58,7 @@ CI chạy trên Ubuntu 22.04 và Ubuntu mới, thêm Docker integration drill th
 - Bảo vệ repository, branch, workflow và credentials. Chỉ người quản trị được thay host allowlist, Compose, SSH key và database migration. CI deploy được quyền chạy code trong image được cho phép, **không phải sandbox chống mã độc tuyệt đối**.
 - Đây là v1 dành cho VPS nhỏ và ứng dụng web/container. DB có thể dùng image tĩnh được pin digest, nhưng di trú dữ liệu/backup/restore phải có quy trình riêng. Không tự nhận quản lý các stack cũ. Không hỗ trợ nhiều máy, rolling/zero downtime, Docker Swarm/Kubernetes, chia sẻ external volume, host bind mounts, SSH shell hay build trên host.
 - Không coi một kiểm thử CI là chứng nhận VPS production. Cần pilot staging và kiểm tra HTTPS, tài nguyên, quyền SSH, rollback và backup thực tế trước khi bật production.
+
+## Staging control plane v2 (feature, opt-in)
+
+[Thiết lập broker một lần cho private control repo](docs/CONTROL-V2.md). Hai template cố định, deploy/rollback theo digest, không cấp SSH shell cho CI. Không thay đổi pilot v1, DNS hoặc VPS khi chỉ checkout nhánh này.
