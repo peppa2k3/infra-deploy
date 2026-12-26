@@ -240,6 +240,11 @@ class TemplateTests(unittest.TestCase):
         self.assertEqual(upgrade.FROM, "8bcb071706e1ae43aee9de941fa27c3efc3065bf")
         for rel, mode, old_hash in upgrade.FILES:
             with self.subTest(rel=rel):
-                target = upgrade.NEW_BROKER if rel == "control_v2/broker.py" else old_hash
+                if rel == "control_v2/broker.py":
+                    from scripts import upgrade_control_ecommerce as ecommerce_upgrade
+                    self.assertEqual(upgrade.NEW_BROKER,ecommerce_upgrade.OLD_BROKER)
+                    target = ecommerce_upgrade.NEW_BROKER
+                else:
+                    target = old_hash
                 self.assertEqual(upgrade.sha((BASE/rel).read_bytes()), target)
                 self.assertIn(mode, (0o644, 0o755))

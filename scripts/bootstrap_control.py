@@ -12,7 +12,8 @@ sys.dont_write_bytecode=True
 SRC=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(SRC))
 from scripts import bootstrap_pilot as h
-from control_v2.model import policy, data
+from control_v2.model import data
+from control_v2.ecommerce import policy
 from infra_deploy.protocol import decode, Rejected
 
 USER="infra-ci-control"
@@ -65,7 +66,7 @@ def install(p,key,apply):
     keyline=('restrict,command="/usr/local/sbin/infra-control-key" '+key+" "+USER+"\n").encode()
     sudoline=(USER+' ALL=(root) NOPASSWD: /usr/local/sbin/infra-control-host ""\n').encode()
     files={ROOT/"policy.json":(data(p),0o600),SUDO:(sudoline,0o440)}
-    for rel in ("control_v2/__init__.py","control_v2/model.py","control_v2/broker.py","control_v2/serve.py",
+    for rel in ("control_v2/__init__.py","control_v2/model.py","control_v2/broker.py","control_v2/serve.py","control_v2/ecommerce.py",
                 "infra_deploy/__init__.py","infra_deploy/protocol.py","infra_deploy/engine.py"):
         files[LIB/rel]=((SRC/rel).read_bytes(),0o644)
     for n in ("infra-control-key","infra-control-host"):

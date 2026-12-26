@@ -15,7 +15,9 @@ import stat
 import tempfile
 from infra_deploy.engine import Controller, Docker, NoRedirect, safe_path, atomic_write
 from infra_deploy.protocol import Rejected, require, decode, permitted_release, target
-from .model import policy, wire, binding, render, data, TYPES, ENV
+from .model import data, ENV
+from .ecommerce import (policy, wire, binding, render, TYPES, SECRETS, KIND, ALIAS,
+                        MIN_CPU_MILLIS, COMMERCE_STEADY, demo_available_required, live_credit)
 
 
 def private_dir(path, uid):
@@ -138,10 +140,14 @@ class VerifiedController(Controller):
             time.sleep(min(2,max(0,deadline-time.monotonic())))
         raise Rejected("HTTPS route did not return a healthy response for the expected image")
 
+def available_cpu_millis():
+    return len(os.sched_getaffinity(0)) * 1000
+
+
 class Broker:
     def __init__(self, root=Path("/etc/infra-control-v2"), state=Path("/var/lib/infra-control-v2"),
-                 docker=None, uid=0, mem=available_mib, legacy=(Path("/etc/infra-deploy/apps"), Path("/var/lib/infra-deploy"))):
-        self.uid, self.mem, self.legacy = uid, mem, legacy
+                 docker=None, uid=0, mem=available_mib, legacy=(Path("/etc/infra-deploy/apps"), Path("/var/lib/infra-deploy")), cpu=available_cpu_millis):
+        self.uid, self.mem, self.legacy, self.cpu = uid, mem, legacy, cpu
         self.root, self.state = private_dir(root,uid), private_dir(state,uid)
         self.apps = private_dir(root/"apps",uid)
         self.releases = private_dir(state/"releases",uid)
@@ -186,9 +192,9 @@ class Broker:
         require(read_small(cfg/"runtime.sha256",self.uid,128) == (hashlib.sha256(runtime).hexdigest()+"\n").encode(),
                 "Runtime drift; operator review required")
         raw = runtime.decode("ascii")
-        if b["template"] == "profile-pg-v1":
+        names = SECRETS[b["template"]]
+        if names:
             fields = raw.splitlines()
-            names = ("DB_ADMIN_PASSWORD","APP_PASSWORD","AUTH_SECRET","OWNER_PASSWORD")
             require(len(fields)==len(names) and all(re.fullmatch(name+"=[0-9a-f]{64}",line)
                     for name,line in zip(names,fields)), "Invalid runtime configuration")
         else:
@@ -205,11 +211,29 @@ class Broker:
 
     def resources(self,b, cold):
         p = self.spec
-        need = TYPES[b["template"]][0] if cold else (384 if b["template"]=="profile-pg-v1" else 128)
-        require(self.mem() >= p["reserve_mib"] + need,"Insufficient available RAM with configured reserve")
+        kind = b["template"]
+        if kind == KIND:
+            self.demo_resources(allow_own_credit=not cold)
+        else:
+            need = TYPES[kind][0] if cold else (384 if kind == "profile-pg-v1" else 128)
+            if kind == "profile-pg-v1" and (self.apps/ALIAS).exists():
+                # Protect the demo's full steady cap during a profile update.
+                # The old profile template is untouched; additional live guard only.
+                remaining = sum(COMMERCE_STEADY.values()) - live_credit(self.docker,ALIAS,COMMERCE_STEADY)
+                need = TYPES[kind][0] + remaining
+            require(self.mem() >= p["reserve_mib"] + need,"Insufficient available RAM with configured reserve")
+        self.storage(b, pull_margin=kind == KIND)
+
+    def demo_resources(self,allow_own_credit):
+        require(self.cpu() >= MIN_CPU_MILLIS, "Ecommerce demo needs at least two available logical CPUs")
+        required = demo_available_required(self.docker,self.spec["reserve_mib"],allow_own_credit)
+        require(self.mem() >= required, "Insufficient available RAM for ecommerce demo and existing profile growth reserve")
+
+    def storage(self,b,pull_margin=False):
+        p = self.spec
         docker_root = self.docker.run(["info","--format","{{.DockerRootDir}}"],30).strip()
         require(docker_root.startswith("/") and Path(docker_root).is_dir(),"Cannot check Docker storage")
-        require(min(shutil.disk_usage(x).free for x in (self.root,self.releases,Path(docker_root)))//(1024*1024) >= p["min_free_mib"],
+        require(min(shutil.disk_usage(x).free for x in (self.root,self.releases,Path(docker_root)))//(1024*1024) >= p["min_free_mib"] + (2048 if pull_margin else 0),
                 "Insufficient free space on configuration/state/Docker storage")
 
     def check_routes(self,b,owned):
@@ -261,9 +285,7 @@ class Broker:
         require(not (self.releases/app).exists() and not (self.releases/app).is_symlink(),"Unexpected release state")
         self.no_adoption(app); self.resources(b,True); self.check_routes(b,False)
         compose,manifest=render(p,b)
-        runtime=""
-        if b["template"]=="profile-pg-v1":
-            runtime="".join(name+"="+secrets.token_hex(32)+"\n" for name in ("DB_ADMIN_PASSWORD","APP_PASSWORD","AUTH_SECRET","OWNER_PASSWORD"))
+        runtime="".join(name+"="+secrets.token_hex(32)+"\n" for name in SECRETS[b["template"]])
         tmp=Path(tempfile.mkdtemp(prefix=".enroll-",dir=self.apps))
         try:
             cfg=tmp/ENV; cfg.mkdir(mode=0o700)
@@ -282,6 +304,22 @@ class Broker:
     def controller(self,b):
         ctl=VerifiedController(b["app"],ENV,self.apps,self.releases,docker=self.docker,uid=self.uid)
         ctl.probe=ctl.check_route
+        if b["template"] == KIND:
+            # Image pull may consume significant disk; re-check before services start.
+            original_pull = ctl.pull
+            def checked_pull():
+                original_pull()
+                self.storage(b)
+            ctl.pull = checked_pull
+            original_apply = ctl.apply
+            def staged_apply():
+                # Serialize startup phases: on redeploy, stop ONLY this managed app
+                # before bootstrap. No simultaneous old API/web and one-shot jobs.
+                ctl.compose(["stop"],timeout=120)
+                self.demo_resources(allow_own_credit=False)
+                self.storage(b)
+                original_apply()
+            ctl.apply = staged_apply
         return ctl
 
     def dispatch(self,r):
@@ -298,6 +336,8 @@ class Broker:
         if op=="deploy":
             release={"release":r["release"],"images":r["images"]}
             permitted_release(release,ctl.spec)
+            if b["template"] == KIND:
+                require(release["images"]["backend"] == release["images"]["bootstrap"], "Bootstrap image must equal backend digest")
             if pending is None and cur==r["release"]:
                 require(state["current"]==release,"Known SHA has different images")
                 # Safe replay does not mutate the host or claim fresh health.
@@ -311,7 +351,7 @@ class Broker:
         cold=cur is None and pending is None
         if cold: self.no_adoption(app)
         self.check_routes(b,not cold)
-        if op=="deploy": self.resources(b,cold)
+        if op=="deploy": self.resources(b,cur is None)
         if cur is None and pending is not None:
             require(op=="deploy" and pending==release,"Incomplete first release; retry same digest or review locally")
             # V1's first-failure journal is retained, never discarded. Resume only the exact recorded candidate.

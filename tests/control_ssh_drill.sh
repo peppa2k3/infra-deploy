@@ -20,6 +20,8 @@ PY
 # Install the actual, previously released broker to reproduce the live upgrade path.
 git fetch --quiet --no-tags --depth=1 origin 8bcb071706e1ae43aee9de941fa27c3efc3065bf
 git worktree add --quiet --detach "$work/old-release" 8bcb071706e1ae43aee9de941fa27c3efc3065bf
+git fetch --quiet --no-tags --depth=1 origin ce023b8611c9ce2a115bf00d14ca1e207268800f
+git worktree add --quiet --detach "$work/router-hotfix" ce023b8611c9ce2a115bf00d14ca1e207268800f
 cmd=(sudo /usr/bin/python3 -I -B "$work/old-release/scripts/bootstrap_control.py" --policy "$work/policy.json" --public-key "$work/key.pub")
 "${cmd[@]}"
 if getent passwd infra-ci-control >/dev/null; then echo "Dry run changed host" >&2; exit 1; fi
@@ -77,7 +79,7 @@ if run >"$work/old-result" 2>&1; then echo "Old broker unexpectedly enrolled gro
 grep -F 'Existing HTTPS router overlaps or is ambiguous' "$work/old-result"
 sudo test ! -e /etc/infra-control-v2/apps/nginx-unprivileged
 sudo test ! -e /var/lib/infra-control-v2/releases/nginx-unprivileged
-upgrade=(sudo /usr/bin/python3 -I -B "$repo/scripts/upgrade_control_router.py")
+upgrade=(sudo /usr/bin/python3 -I -B "$work/router-hotfix/scripts/upgrade_control_router.py")
 module=/usr/local/lib/infra-control-v2/control_v2/broker.py
 snapshot(){ sudo sha256sum /etc/infra-control-v2/{policy,installation}.json /etc/sudoers.d/infra-ci-control \
         /var/lib/infra-ci-control/.ssh/authorized_keys /var/lib/infra-control-v2/audit.jsonl \
@@ -92,11 +94,11 @@ sudo chmod 0664 "$module"
 if "${upgrade[@]}" --apply; then echo "Unexpected mode-drift acceptance"; exit 1; fi
 sudo chmod 0644 "$module"
 if sudo flock /var/lib/infra-control-v2/lock "${upgrade[@]:1}" --apply; then echo "Upgrade unexpectedly bypassed broker lock"; exit 1; fi
-if sudo -u infra-ci-control sudo -n /usr/bin/python3 -I -B "$repo/scripts/upgrade_control_router.py" --apply; then
+if sudo -u infra-ci-control sudo -n /usr/bin/python3 -I -B "$work/router-hotfix/scripts/upgrade_control_router.py" --apply; then
   echo "Control key account unexpectedly allowed to upgrade"; exit 1
 fi
 "${upgrade[@]}" --apply | grep 'UPGRADE PASS'
-sudo cmp "$module" "$repo/control_v2/broker.py"
+sudo cmp "$module" "$work/router-hotfix/control_v2/broker.py"
 "${upgrade[@]}" --apply | grep 'ALREADY UPDATED'
 snapshot > "$work/after-preserve"
 cmp "$work/before-preserve" "$work/after-preserve"

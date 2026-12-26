@@ -75,3 +75,35 @@ sudo /usr/bin/python3 -I -B scripts/upgrade_control_router.py --apply
 Bản vá kiểm tra root ownership/mode, SHA256 của toàn bộ module/wrapper cũ, policy/SSH key khớp installation marker và sudo rule thực tế. Giữ lock broker, thay duy nhất `/usr/local/lib/infra-control-v2/control_v2/broker.py` bằng atomic rename và verify SHA256. Không thay khóa, policy, SSH, sudo hoặc state release, không restart daemon hay container; không nhận lệnh nâng cấp từ CI. Nếu broker chưa từng được gọi, apply tạo lock file bình thường. Chạy lại cùng bản vá là no-op. Nếu hệ thống có file drift hoặc đang xử lý deploy, dừng và báo lỗi để admin kiểm tra. Không dùng lệnh ghi đè thủ công.
 
 Nếu lần trước thất bại ở kiểm tra route trước enrollment, không có app config/volume mới; sau upgrade thành công, gửi lại đúng intent đã duyệt. Với lần trước đã enrolled/pending, dùng đúng state và digest theo quy trình status/CAS ở trên.
+
+## Demo ecommerce (alias riêng, không phải production)
+
+Template `ecommerce-mongo-v1` chỉ nhận đúng alias `ecommerce`, repo `peppa2k3/seo-ecommerce-sales`, domain `ecommerce.techreview.io.vn`. Ba image service refs: `web`, `backend` và `bootstrap`; hai ref backend/bootstrap **bắt buộc cùng digest**. Mongo 7 image pin digest, replica set authenticated single-member; root init tạo role readWrite riêng trên database `shop`. Mongo/DB init/backend/bootstrap không nối mạng proxy và không publish port. Chỉ web qua Traefik HTTPS; upload volume riêng. Staging khóa luồng khách hàng thật/email/AI, cấm index, chỉ admin test dữ liệu demo. Owner password phát sinh trên host và chỉ đưa vào bootstrap một lần. Không dùng dữ liệu khách hàng/DB cũ.
+
+### Ngân sách demo và fail-closed
+
+| Giai đoạn | RAM tối đa | CPU tối đa |
+| --- | ---: | ---: |
+| Mongo + DB init | 768 MiB | 450m |
+| Mongo + owner bootstrap | 832 MiB | 500m |
+| Mongo + API + web (steady) | 1216 MiB | 650m |
+| Profile cũ (steady, nguyên cấu hình) | 832 MiB | 1050m |
+| Tổng steady profile + ecommerce | 2048 MiB | 1700m |
+| Tổng quota có tính peak profile | 2496 MiB | 2200m |
+
+Mongo 576 MiB (WiredTiger cache 0.25GB); backend 320 MiB; frontend 320 MiB; DB init 192 MiB; owner bootstrap 256 MiB. Hai job một lần kết thúc tuần tự trước API/web. Để phase bound đúng khi redeploy/rollback, broker **dừng riêng stack ecommerce** trước khởi động; profile và stack ngoài beta không dừng. Đây là staging downtime chấp nhận được, không zero-downtime production. Trên 2 CPU, ceiling steady của hai stack là 1.7 CPU; peak policy 2.2 CPU chỉ trong lúc profile update (10% overcommit ceiling, không reservation CPU vật lý). Các dịch vụ cũ còn cạnh tranh CPU; chỉ demo lưu lượng thấp, không hứa thông lượng. Giới hạn container có thể gây fail/slow khi tải tăng.
+
+Admin dry-run đọc CPU affinity, MemTotal/MemAvailable và Docker root disk thật; RAM preflight cần đủ 1216 MiB ecommerce + 832 MiB profile steady headroom + reserve hiện tại, chỉ trừ working-memory đã đo được của container profile đúng label và đúng hard cap (trừ thêm 8MiB/service để không ghi có quá nhiều). Không hạ reserve. Disk phải còn ít nhất ngưỡng cũ cộng 2048 MiB pull margin; kiểm tra lại sau pull, trước start. Nếu thiếu, **không nâng quota, không enroll/deploy**, tăng tài nguyên hoặc chuyển workload. Sau khi có ecommerce, lần deploy profile cũng kiểm tra thêm phần growth còn lại của ecommerce trước khi chạy migration.
+
+### Nâng cấp từ bản profile thật đang chạy
+
+Dùng checkout admin sạch, đúng commit đã review và mọi CI job PASS. Không chạy từ user CI hay thêm sudo rights. Script chỉ chấp nhận phiên bản router hotfix `ce023b8611c9ce2a115bf00d14ca1e207268800f`, policy profile-only đúng cấu hình ban đầu, và profile có release hiện hành, không pending. Kiểm tra toàn bộ installed hashes, SSH/sudo, profile config/runtime/state. Có thể retry an toàn cùng phiên bản nếu bị gián đoạn ở giữa file writes.
+
+```bash
+git rev-parse HEAD
+sudo /usr/bin/python3 -I -B scripts/upgrade_control_ecommerce.py
+# CAPACITY đủ và DRY RUN PASS, operator đồng ý mới chạy:
+sudo /usr/bin/python3 -I -B scripts/upgrade_control_ecommerce.py --apply
+```
+
+Apply thêm một catalog module, thay broker và atomic cập nhật policy/installation marker đúng alias + quota. Không thay profile template, secret, release, router, container, SSH user/key/sudo. Không cấp thêm quyền của CI, không sửa DNS, không khởi động workload. Vẫn phải xác minh DNS và GHCR pull-only quyền truy cập, domain không bị router khác chiếm, rồi gửi intent enroll/deploy chính xác từ repo private. Không commit secret. Khi đã có app ecommerce trong state, không chạy lại installer; dùng status/deploy/rollback trong broker bao giờ cần.

@@ -3,7 +3,7 @@
 set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] || { echo "Disposable CI only"; exit 2; }
 host="$1"; scratch="$2"
-[[ "$host" =~ ^[a-z0-9.-]+\.example\.test$ && "$scratch" == /tmp/* ]]
+[[ ( "$host" =~ ^[a-z0-9.-]+\.example\.test$ || "$host" == ecommerce.techreview.io.vn ) && "$scratch" == /tmp/* ]]
 mkdir -p "$scratch/tls"
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$scratch/ca.key" -out "$scratch/ca.crt" \
   -days 1 -subj '/CN=Disposable staging drill CA' -addext 'basicConstraints=critical,CA:TRUE' >/dev/null 2>&1
