@@ -61,41 +61,46 @@ printf '%s\n' '{"v":2,"app":"ecommerce","env":"staging","op":"enroll","repo":"se
 sudo install -o "$(id -u)" -g "$(id -g)" -m 0600 /etc/infra-control-v2/apps/ecommerce/staging/compose.yml "$work/compose.json"
 sudo install -o "$(id -u)" -g "$(id -g)" -m 0600 /etc/infra-control-v2/apps/ecommerce/staging/manifest.json "$work/manifest.json"
 sudo install -o "$(id -u)" -g "$(id -g)" -m 0600 /etc/infra-control-v2/apps/ecommerce/staging/runtime.env "$work/runtime.env"
-# Actual application images, built from an exact candidate commit; local tags are
-# used only for this isolated contract drill. The installed broker accepts GHCR digests.
-git clone --quiet https://github.com/peppa2k3/seo-ecommerce-sales.git "$work/app"
-git -C "$work/app" checkout --quiet --detach 66c0e5d181b30c37a41658d6f3590ce86ed623e1
-docker build -f "$work/app/backend/Dockerfile.staging" -t ecommerce-fixture/backend:a "$work/app"
-docker build -f "$work/app/frontend/Dockerfile.staging" -t ecommerce-fixture/web:a "$work/app"
-printf '%s\n' 'FROM ecommerce-fixture/backend:a' 'LABEL control.ci.revision=b' | docker build -t ecommerce-fixture/backend:b -
-printf '%s\n' 'FROM ecommerce-fixture/web:a' 'LABEL control.ci.revision=b' | docker build -t ecommerce-fixture/web:b -
-docker pull "$(python3 -c 'from control_v2.ecommerce import MONGO; print(MONGO)')" >/dev/null
-compose=(docker compose --project-name infra-ecommerce-staging --project-directory "$work" -f "$work/compose.json" --env-file "$work/runtime.env")
-export INFRA_ROUTE_MARK=disposable-ecommerce
-export DEPLOY_IMAGE_WEB="ghcr.io/peppa2k3/seo-ecommerce-sales/web@sha256:$(printf '1%.0s' {1..64})"
-export DEPLOY_IMAGE_BACKEND="ghcr.io/peppa2k3/seo-ecommerce-sales/backend@sha256:$(printf '2%.0s' {1..64})"
-export DEPLOY_IMAGE_BOOTSTRAP="$DEPLOY_IMAGE_BACKEND"
-(umask 077; "${compose[@]}" config --format json >"$work/render.json")
+# Use the actual published, CI-verified immutable app releases. B is the
+# verified pre-Multer-update candidate used only as a disposable rollback
+# drill; the production/demo intent uses A exclusively.
 python3 - "$work" <<'PY'
-import json,os,sys
+import json,sys
 from pathlib import Path
-from infra_deploy.engine import validate_compose
-from infra_deploy.protocol import permitted_release
-p=Path(sys.argv[1]); spec=json.loads((p/"manifest.json").read_bytes())
-release={"release":"a"*40,"images":{k:os.environ["DEPLOY_IMAGE_"+k.upper()] for k in ("web","backend","bootstrap")}}
-permitted_release(release,spec)
-validate_compose(json.loads((p/"render.json").read_bytes()),spec,release,"infra-ecommerce-staging")
+p=Path(sys.argv[1]); base={"v":2,"env":"staging","app":"ecommerce"}
+repo="ghcr.io/peppa2k3/seo-ecommerce-sales/"
+a="66c0e5d181b30c37a41658d6f3590ce86ed623e1"
+b="f96bb99dc3f8b02ef520f598fb6267f68a16d575"
+def images(web,backend):
+    return {"web":repo+"web@sha256:"+web,"backend":repo+"backend@sha256:"+backend,"bootstrap":repo+"backend@sha256:"+backend}
+ra={**base,"op":"deploy","expected":None,"release":a,"images":images("211bc3037ee07409eca07ceff888aec8a47eb6129c8a8b6abde02601542c3b9e","d813ebab4e96f626a5bc9b73ffd95fcec77ce8ad9f4a2b8934461ac693a16127")}
+rb={**base,"op":"deploy","expected":a,"release":b,"images":images("4fea1d8a096f956ea6c21717fd955fa9a508c3b02d1ab5b1ed3ba431c7c3b7cf","e38545f4a6adb6a151587218e693875d0cb12f7ed3b29686f7aca229b5ce65e6")}
+rollback={**base,"op":"rollback","expected":b,"to":a}
+for name,obj in (("a",ra),("b",rb),("rollback",rollback),("status",{**base,"op":"status"})):
+    (p/(name+".json")).write_text(json.dumps(obj))
 PY
-for revision in a b a; do
-  export DEPLOY_IMAGE_WEB="ecommerce-fixture/web:$revision"
-  export DEPLOY_IMAGE_BACKEND="ecommerce-fixture/backend:$revision" DEPLOY_IMAGE_BOOTSTRAP="ecommerce-fixture/backend:$revision"
-  "${compose[@]}" stop
-  if ! "${compose[@]}" up -d --no-build --pull never --wait --wait-timeout 300; then
-    # Do not print env/config or logs which might contain credentials.
+compose=(docker compose --project-name infra-ecommerce-staging --project-directory "$work" -f "$work/compose.json" --env-file "$work/runtime.env")
+export INFRA_ROUTE_MARK=read-only-fixture
+# Compose is used only to read fixture container IDs; ALL workload changes
+# (except the explicit Mongo outage simulation) go through the installed broker.
+export DEPLOY_IMAGE_WEB=ghcr.io/peppa2k3/seo-ecommerce-sales/web@sha256:211bc3037ee07409eca07ceff888aec8a47eb6129c8a8b6abde02601542c3b9e
+export DEPLOY_IMAGE_BACKEND=ghcr.io/peppa2k3/seo-ecommerce-sales/backend@sha256:d813ebab4e96f626a5bc9b73ffd95fcec77ce8ad9f4a2b8934461ac693a16127
+export DEPLOY_IMAGE_BOOTSTRAP="$DEPLOY_IMAGE_BACKEND"
+for revision in a b rollback; do
+  if ! sudo /usr/local/sbin/infra-control-host < "$work/$revision.json" > "$work/result.json"; then
+    # No env/config/container logs: they can contain passwords.
     "${compose[@]}" ps -a --format '{{.Service}} {{.State}} {{.Health}} {{.ExitCode}}' || true
     for cid in $("${compose[@]}" ps -aq); do docker inspect --format '{{.Name}} OOM={{.State.OOMKilled}} exit={{.State.ExitCode}}' "$cid"; done
     exit 1
   fi
+  python3 - "$work" "$revision" <<'PY'
+import json,sys
+from pathlib import Path
+p=Path(sys.argv[1]); expected=json.loads((p/("b.json" if sys.argv[2]=="b" else "a.json")).read_text())
+result=json.loads((p/"result.json").read_text())
+assert result["status"]=="healthy"
+assert result["current"]=={k:expected[k] for k in ("release","images")}
+PY
   for i in $(seq 1 45); do curl --noproxy '*' -fsS "https://$host/health" >"$work/health.json" 2>/dev/null && break; sleep 2; done
   python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["ok"] is True' "$work/health.json"
   # HTTPS app/login, no real checkout/customer signup, admin upload via API and
@@ -182,7 +187,10 @@ for i in $(seq 1 15); do
   sleep 1
 done
 [[ "$code" == 503 ]]
-"${compose[@]}" up -d --no-build --pull never --wait --wait-timeout 300
+docker start "$("${compose[@]}" ps -aq mongo)" >/dev/null
+for i in $(seq 1 45); do curl --noproxy '*' -fsS "https://$host/health" >/dev/null 2>&1 && break; sleep 2; done
 curl --noproxy '*' -fsS "https://$host/health" >/dev/null
+sudo /usr/local/sbin/infra-control-host < "$work/rollback.json" | grep 'already-rolled-back'
+sudo /usr/local/sbin/infra-control-host < "$work/status.json" | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["current"]["release"]=="66c0e5d181b30c37a41658d6f3590ce86ed623e1" and r["previous"]["release"]=="f96bb99dc3f8b02ef520f598fb6267f68a16d575" and r["pending"] is None'
 snapshot > "$work/final"; cmp "$work/before" "$work/final"
-echo 'PASS: authenticated dedicated Mongo replica, staged owner, HTTPS app/API/readiness/admin upload, public write blocked, data and uploads persist A/B/A, profile unchanged.'
+echo 'PASS: real installed broker + two published GHCR releases + authenticated Mongo + trusted HTTPS, staged owner, admin upload, public writes blocked, data and uploads survive A/B/rollback-A, profile unchanged.'
