@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# Disposable GitHub runner ONLY. Synthetic host state and credentials, localhost DNS/certs.
+set -Eeuo pipefail
+[[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] || exit 2
+repo="$PWD";work="$(mktemp -d)"
+[[ ! -e /etc/infra-control-v2 && ! -e /var/lib/infra-control-v2 ]]
+for h in iot.techreview.io.vn profile.techreview.io.vn; do
+  printf '127.0.0.1 %s\n' "$h" | sudo tee -a /etc/hosts >/dev/null
+done
+for h in iot.techreview.io.vn profile.techreview.io.vn; do [[ "$(getent ahostsv4 "$h" | awk '{print $1}' | sort -u)" == 127.0.0.1 ]]; done
+mkdir -p "$work/tls"
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$work/ca.key" -out "$work/ca.crt" -days 1 -subj '/CN=Disposable IoT cutover fixture' -addext 'basicConstraints=critical,CA:TRUE' >/dev/null 2>&1
+openssl req -new -newkey rsa:2048 -nodes -keyout "$work/tls/leaf.key" -out "$work/leaf.csr" -subj '/CN=iot.techreview.io.vn' >/dev/null 2>&1
+printf 'subjectAltName=DNS:iot.techreview.io.vn,DNS:profile.techreview.io.vn\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n' > "$work/san"
+openssl x509 -req -in "$work/leaf.csr" -CA "$work/ca.crt" -CAkey "$work/ca.key" -CAcreateserial -out "$work/tls/leaf.crt" -days 1 -extfile "$work/san" >/dev/null 2>&1
+sudo install -m 0644 "$work/ca.crt" /usr/local/share/ca-certificates/infra-iot-fixture.crt
+sudo update-ca-certificates >/dev/null
+cat >"$work/tls/dynamic.yml" <<'YML'
+tls:
+  certificates:
+    - certFile: /tls/leaf.crt
+      keyFile: /tls/leaf.key
+YML
+docker network create control-ci-proxy >/dev/null
+docker run -d --name traefik --network control-ci-proxy -p 127.0.0.1:443:443 \
+  -v /var/run/docker.sock:/var/run/docker.sock:ro -v "$work/tls:/tls:ro" traefik:v3.6.1 \
+  --entrypoints.web.address=:80 --entrypoints.websecure.address=:443 --providers.docker=true \
+  --providers.docker.exposedbydefault=false --providers.file.filename=/tls/dynamic.yml \
+  --certificatesresolvers.ci.acme.caserver=https://127.0.0.1:9/directory \
+  --certificatesresolvers.ci.acme.email=ci@example.test --certificatesresolvers.ci.acme.httpchallenge.entrypoint=web >/dev/null
+if [[ ! -x /usr/sbin/sshd ]]; then sudo apt-get update -qq; sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server; fi
+sudo install -d -m 0755 /run/sshd
+sudo ssh-keygen -A
+if sudo test -f /etc/sudoers.d/runner && sudo test ! -L /etc/sudoers.d/runner; then sudo chmod 0440 /etc/sudoers.d/runner; fi
+ssh-keygen -t ed25519 -q -N '' -f "$work/key"
+python3 - "$work/policy.json" <<'PY'
+import json,sys
+p=json.load(open("examples/control/policy.json"))
+p.update(owner_email="owner@example.test")
+p["aliases"]["iot-platform"]={"repo":"iot-platform","template":"web8080-v1","domain":"iot.techreview.io.vn"}
+p["proxy"].update(network="control-ci-proxy",resolver="ci")
+open(sys.argv[1],"w").write(json.dumps(p))
+PY
+sudo /usr/bin/python3 -I -B "$repo/scripts/bootstrap_control.py" --policy "$work/policy.json" --public-key "$work/key.pub" --apply
+# Use the already-public, pinned profile/demo images with freshly generated
+# fixture credentials. The real VPS and its registry credentials are not used.
+sudo /usr/bin/python3 - "$repo" <<'PY'
+import sys
+sys.path.insert(0,sys.argv[1])
+from control_v2.broker import Broker
+from scripts.preflight_control_iot_real import DEMO_RELEASE
+b=Broker()
+profile={"v":2,"env":"staging","app":"personal-profile"}
+iot={"v":2,"env":"staging","app":"iot-platform"}
+b.handle({**profile,"op":"enroll","repo":"profile_personal","template":"profile-pg-v1"})
+result=b.handle({**profile,"op":"deploy","expected":None,"release":"1002ab66269c7784e0d04e6fd12a4818effb07ec","images":{
+ "web":"ghcr.io/peppa2k3/profile_personal/web@sha256:4f4a9a21866ac5b8e5d1df32055ff62c13ce0d5b26a26a39fffd4ee8b39183b0",
+ "migrate":"ghcr.io/peppa2k3/profile_personal/migrate@sha256:8763a783c45f5ee024747426b369540a12501c367ac3fd7f9b251a042c26154e"}})
+assert result.get("status")=="healthy"
+b.handle({**iot,"op":"enroll","repo":"iot-platform","template":"web8080-v1"})
+result=b.handle({**iot,"op":"deploy","expected":None,**DEMO_RELEASE})
+assert result.get("status")=="healthy"
+print("PASS: profile and demo established in isolated runner with pinned images")
+PY
+# Seed synthetic hidden runtime exactly as admin's password-manager prompt
+# would. Then execute the actual admin cert/credential provisioning helper.
+sudo /usr/bin/python3 - "$repo" <<'PY'
+import sys,secrets,hashlib
+sys.path.insert(0,sys.argv[1])
+from scripts import provision_real_iot as q
+q.root_dir(q.ROOT.parent);q.root_dir(q.ROOT,create=True)
+values={k:secrets.token_hex(32) for k in q.FIELDS};values["ADMIN_USER"]="iot-admin"
+raw="".join(f"{k}={values[k]}\n" for k in q.FIELDS).encode()
+q.parse_runtime(raw);q.install_once(q.ROOT/"runtime.env",raw)
+q.install_once(q.ROOT/"runtime.sha256",(hashlib.sha256(raw).hexdigest()+"\n").encode())
+PY
+sudo /usr/bin/python3 -I -B scripts/provision_real_iot.py init --apply
+before="$(curl --noproxy '*' -fsS -D - -o /dev/null https://iot.techreview.io.vn/ | awk 'tolower($0) ~ /^x-infra-staging-revision:/ {gsub(/\r/,"");print $2}')"
+profile="$(curl --noproxy '*' -fsS -D - -o /dev/null https://profile.techreview.io.vn/health | awk 'tolower($0) ~ /^x-infra-staging-revision:/ {gsub(/\r/,"");print $2}')"
+[[ -n "$before" && -n "$profile" ]]
+sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py
+[[ "$(curl --noproxy '*' -fsS -D - -o /dev/null https://iot.techreview.io.vn/ | awk 'tolower($0) ~ /^x-infra-staging-revision:/ {gsub(/\r/,"");print $2}')" == "$before" ]]
+sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py --apply --approve-public-mqtt
+curl --noproxy '*' -fsS https://iot.techreview.io.vn/health | python3 -c 'import json,sys;assert json.load(sys.stdin)=={"mongo":True,"mqtt":True}'
+[[ "$(curl --noproxy '*' -fsS -D - -o /dev/null https://profile.techreview.io.vn/health | awk 'tolower($0) ~ /^x-infra-staging-revision:/ {gsub(/\r/,"");print $2}')" == "$profile" ]]
+sudo /usr/bin/python3 -I -B scripts/provision_real_iot.py export-ca > "$work/mqtt-ca.crt"
+python3 - "$work/mqtt-ca.crt" <<'PYTLS'
+import socket,ssl,sys
+ctx=ssl.create_default_context(cafile=sys.argv[1])
+with socket.create_connection(("127.0.0.1",8883),timeout=5) as sock:
+ with ctx.wrap_socket(sock,server_hostname="iot.techreview.io.vn"):pass
+print("PASS fixture MQTT TLS hostname/CA")
+PYTLS
+sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py
+# Generic broker is restricted to profile while real IoT owns the public host.
+sudo /usr/bin/python3 - "$repo" <<'PY'
+import sys
+sys.path.insert(0,sys.argv[1])
+from control_v2.broker import Broker
+from infra_deploy.protocol import Rejected
+b=Broker()
+assert b.spec["max_apps"]==1 and set(b.spec["aliases"])=={"personal-profile"}
+try:b.handle({"v":2,"env":"staging","app":"iot-platform","op":"enroll","repo":"iot-platform","template":"web8080-v1"})
+except Rejected:pass
+else:raise AssertionError("generic demo enrollment unexpectedly allowed")
+print("PASS: old generic alias denied during real ownership")
+PY
+sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py --rollback --apply
+[[ "$(curl --noproxy '*' -fsS -D - -o /dev/null https://iot.techreview.io.vn/ | awk 'tolower($0) ~ /^x-infra-staging-revision:/ {gsub(/\r/,"");print $2}')" == "$before" ]]
+[[ "$(curl --noproxy '*' -fsS -D - -o /dev/null https://profile.techreview.io.vn/health | awk 'tolower($0) ~ /^x-infra-staging-revision:/ {gsub(/\r/,"");print $2}')" == "$profile" ]]
+docker volume inspect infra-iot-platform-real-v1_mongo infra-iot-platform-real-v1_mqtt >/dev/null
+[[ -z "$(docker ps -q --filter label=com.docker.compose.project=infra-iot-platform-real-v1)" ]]
+sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py --rollback --apply
+echo "PASS real Docker cutover, exact rollback and replay, profile unchanged; both real volumes retained. No real devices."

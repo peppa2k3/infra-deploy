@@ -1,11 +1,10 @@
-# Real IoT migration candidate (review-only)
+# Real IoT admin migration and rollback
 
 The installed demo alias `iot-platform` is still a web8080-v1 application. Do not
 submit the real image to that alias. It intentionally lacks runtime credentials
 and dependencies. The generic control engine forbids public host port bindings
 and bind mounts. This branch does not alter that restriction, its installed
-broker files, SSH permissions, or the control policy. Neither the preflight nor
-renderer supports applying a production migration.
+broker files, SSH permissions, or the control policy. The read-only preflight and renderer remain separate from the dedicated root-only migration transaction. The restricted generic SSH broker is unchanged.
 
 ## Resources and gates
 
@@ -80,5 +79,34 @@ to bypass the guard.
    stays healthy throughout, repeated migration and rollback are idempotent,
    and no mixed demo/real journal is accepted.
 
-Until the journal, narrow real controller and fault-injection drills exist and
-pass CI, do not run any real cutover. The currently enrolled demo remains active.
+The dedicated migration command has a pinned real image verified by the application release CI:
+`772585bad64c7da8f5da53bdd0aaf1b6ae79ae2b`,
+`ghcr.io/peppa2k3/iot-platform@sha256:83d545c7ee87b7681ad2831f62f2aa8f7e33fa4693091fbd2f886b38f53bdb7c`.
+Only use the specific infra commit whose **isolated Docker migration and rollback** CI passed. No live VPS deployment has been performed by the branch.
+
+## One admin command after the VPS meets overlap admission
+
+In the pinned trusted infra checkout (root-only admin account, not the restricted CI account):
+
+```sh
+sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py
+```
+
+Dry run checks current exact profile+demo, capacity and route/port; it does not ask for secrets or modify the server.
+
+If and only if that passes, the admin has reviewed the fixed 8883/TCP ingress at the provider firewall, and approves the public MQTT listener:
+
+```sh
+sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py --apply --approve-public-mqtt
+```
+
+The exact pinned app release is embedded (no tag or arbitrary Compose input). For first provisioning the command invokes a reviewed helper with a hidden `iot-admin` 64-hex password prompt; keep that generated password in a password manager. Other credentials/CA remain root-owned. Private candidate must pass image identity, all resource/network checks and authenticated API health/owner before public activation. Generic policy is narrowed to the existing profile reservation while the separate real controller owns the IoT domain; no new generic app slot until a capacity review. The demo's exact binding and journal are archived root-only, its container is stopped but not deleted. Public health checks include image marker, Mongo/MQTT readiness and certificate trust, and profile is rechecked. No SSH/sudo permissions increased. Never use the old generic demo intent to deploy the real image.
+
+If a migration fails, inspect the admin result. Automatic rollback withdraws real services, restores exact demo metadata/container/route, then restores old policy; both real data volumes are preserved. After a crash, or for a deliberate return to demo:
+
+```sh
+sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py --rollback
+sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py --rollback --apply
+```
+
+Rollback only uses the immutable journal (no input image or arbitrary path). If recovery refuses unknown file/container drift, stop and review locally; do not delete volumes/markers or manually forge the journal. This tool handles first cutover/restore of this release, not future remote update admission; a separately reviewed typed release workflow is needed for subsequent real IoT digest updates. The current demo remains active until successful admin migration.

@@ -74,7 +74,7 @@ def compose_plan(p, release, *, public=False):
     networks={"app":{"internal":True}}
     if public:
         # Deliberately a different project namespace: never adopt the demo.
-        # This branch is review-only; no command can apply it to the host.
+        # Only the root-only migration transaction may activate this plan.
         proxy=p["proxy"]; router=PROJECT
         app["labels"]={"traefik.enable":"true","traefik.docker.network":proxy["network"],
             f"traefik.http.routers.{router}.rule":f"Host(`{DOMAIN}`)",

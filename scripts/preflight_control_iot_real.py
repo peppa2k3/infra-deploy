@@ -117,47 +117,52 @@ def verify_provisioning(root):
     serverkey=h.run(["/usr/bin/openssl","pkey","-in",str(root/"mqtt/certs/server.key"),"-pubout"])
     h.need(certkey and certkey==serverkey,"Candidate certificate and server key differ")
 
+def preflight_locked(require_provisioned=True):
+    """Read-only exact checks; caller holds existing operation lock."""
+    # Reuse exact installed-file/key/sudo verification while requiring BOTH active bindings.
+    previous=demo.profile_snapshot
+    try:
+        demo.profile_snapshot=snapshot
+        old,p,is_new,marker_ok,*_=demo.verify()
+    finally:
+        demo.profile_snapshot=previous
+    h.need(is_new and marker_ok,"IoT demo alias must already be enrolled")
+    d=Docker(config_dir=str(b.ROOT/"registry"))
+    root=d.run(["info","--format","{{.DockerRootDir}}"],30).strip()
+    h.need(root.startswith("/") and Path(root).is_dir(),"Cannot inspect Docker storage")
+    free=min(shutil.disk_usage(x).free for x in (b.ROOT,b.STATE,Path(root)))//(1024*1024)
+    m={}
+    for line in Path("/proc/meminfo").read_text().splitlines():
+        k,_,v=line.partition(":")
+        if k in ("MemTotal","MemAvailable"): m[k]=int(v.split()[0])//1024
+    capacity(p,m.get("MemAvailable",0),m.get("MemTotal",0),len(os.sched_getaffinity(0)),free)
+    broker=Broker(root=b.ROOT,state=b.STATE,docker=d)
+    broker.check_routes(model.binding(p,real.APP,real.APP,"web8080-v1"),True)
+    # Refuse rather than adopt any candidate namespace resources.
+    for args in (["ps","-a","--format","{{.Names}}"],["volume","ls","--format","{{.Name}}"],["network","ls","--format","{{.Name}}"]):
+        names=d.run(args,30).splitlines()
+        h.need(not any(x==real.PROJECT or x.startswith((real.PROJECT+"-",real.PROJECT+"_")) for x in names),
+               "Candidate resources already exist; operator review")
+    # Detect active host port even when Docker does not publish via a userland proxy:
+    # Docker inspect published ports plus host TCP socket table.
+    for cid in d.run(["ps","-q"],30).splitlines():
+        ports=decode(d.run(["inspect","--type","container","--format","{{json .NetworkSettings.Ports}}",cid],30).encode()) or {}
+        h.need(not any(v.get("HostPort")=="8883" for item in ports.values() if item for v in item),"Host TCP 8883 already published")
+    for proc in (Path("/proc/net/tcp"),Path("/proc/net/tcp6")):
+        if proc.exists():
+            h.need(not any(line.split()[1].split(":")[-1]=="22B3" and line.split()[3]=="0A"
+                           for line in proc.read_text().splitlines()[1:]),"Host TCP 8883 currently listening")
+    if require_provisioned:
+        verify_provisioning(Path(real.BASE))
+    return p
+
+
 def preflight():
     h.need(os.geteuid()==0,"Run read-only review from trusted admin checkout with sudo")
-    # Existing operation_lock preview does not create a missing lock; normal live installation has one.
     h.need((b.STATE/"lock").is_file(),"Expected existing control operation lock")
     with operation_lock(False):
-        # Reuse exact installed-file/key/sudo verification while requiring BOTH active bindings.
-        previous=demo.profile_snapshot
-        try:
-            demo.profile_snapshot=snapshot
-            old,p,is_new,marker_ok,*_=demo.verify()
-        finally:
-            demo.profile_snapshot=previous
-        h.need(is_new and marker_ok,"IoT demo alias must already be enrolled")
-        d=Docker(config_dir=str(b.ROOT/"registry"))
-        root=d.run(["info","--format","{{.DockerRootDir}}"],30).strip()
-        h.need(root.startswith("/") and Path(root).is_dir(),"Cannot inspect Docker storage")
-        free=min(shutil.disk_usage(x).free for x in (b.ROOT,b.STATE,Path(root)))//(1024*1024)
-        m={}
-        for line in Path("/proc/meminfo").read_text().splitlines():
-            k,_,v=line.partition(":")
-            if k in ("MemTotal","MemAvailable"): m[k]=int(v.split()[0])//1024
-        capacity(p,m.get("MemAvailable",0),m.get("MemTotal",0),len(os.sched_getaffinity(0)),free)
-        broker=Broker(root=b.ROOT,state=b.STATE,docker=d)
-        broker.check_routes(model.binding(p,real.APP,real.APP,"web8080-v1"),True)
-        # Refuse rather than adopt any candidate namespace resources.
-        for args in (["ps","-a","--format","{{.Names}}"],["volume","ls","--format","{{.Name}}"],["network","ls","--format","{{.Name}}"]):
-            names=d.run(args,30).splitlines()
-            h.need(not any(x==real.PROJECT or x.startswith((real.PROJECT+"-",real.PROJECT+"_")) for x in names),
-                   "Candidate resources already exist; operator review")
-        # Detect active host port even when Docker does not publish via a userland proxy:
-        # Docker inspect published ports plus host TCP socket table.
-        for cid in d.run(["ps","-q"],30).splitlines():
-            ports=decode(d.run(["inspect","--type","container","--format","{{json .NetworkSettings.Ports}}",cid],30).encode()) or {}
-            h.need(not any(v.get("HostPort")=="8883" for item in ports.values() if item for v in item),"Host TCP 8883 already published")
-        for proc in (Path("/proc/net/tcp"),Path("/proc/net/tcp6")):
-            if proc.exists():
-                h.need(not any(line.split()[1].split(":")[-1]=="22B3" and line.split()[3]=="0A"
-                               for line in proc.read_text().splitlines()[1:]),"Host TCP 8883 currently listening")
-        verify_provisioning(Path(real.BASE))
+        preflight_locked()
         print("PREFLIGHT PASS (capacity + exact current state + route + port). No policy, bindings, services or credentials changed.")
-        print("Migration still requires separately tested admin cutover and rollback procedure. This tool intentionally cannot apply.")
 
 
 def main():
