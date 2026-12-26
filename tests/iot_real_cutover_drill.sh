@@ -103,7 +103,21 @@ profile_ids="$(docker ps -aq --filter label=com.docker.compose.project=infra-per
 [[ -n "$profile_ids" ]]
 original_broker="$(sudo sha256sum /usr/local/lib/infra-control-v2/control_v2/broker.py | awk '{print $1}')"
 [[ "$original_broker" == e8a31af4842a6bd79afa0c6c257130f90970ae6ea76ffa451664d5317800b54c ]]
-sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py
+# In the disposable fixture only, emit diagnostic errors for the exact projected
+# Docker metadata if the production preflight refuses. No runtime secret outputs.
+if ! sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py; then
+  sudo /usr/bin/python3 -I -B - "$repo" <<'PYINSPECT'
+import sys,subprocess
+sys.path.insert(0,sys.argv[1])
+from control_v2.iot_phase_capacity import FORMAT
+for project in ["infra-personal-profile-staging","infra-iot-platform-staging"]:
+    ids=subprocess.check_output(["docker","ps","-aq","--filter","label=com.docker.compose.project="+project],text=True).split()
+    for cid in ids:
+        r=subprocess.run(["docker","inspect","--format",FORMAT,cid],text=True,capture_output=True)
+        print("fixture projected inspect",project,cid[:12],"returncode",r.returncode,"error",r.stderr[:400])
+PYINSPECT
+  exit 1
+fi
 [[ "$(curl --noproxy '*' -fsS -D - -o /dev/null https://iot.techreview.io.vn/ | awk 'tolower($0) ~ /^x-infra-staging-revision:/ {gsub(/\r/,"");print $2}')" == "$before" ]]
 if [[ "$scenario" == failed-private-start ]]; then
   # Actual candidate startup, then fixture-only failure injected before public

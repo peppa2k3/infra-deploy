@@ -26,7 +26,10 @@ FIELDS = ["Id", "Config.Image", "Config.Labels", "HostConfig.Memory",
           "HostConfig.NanoCpus", "HostConfig.CpuQuota", "HostConfig.CpuPeriod",
           "HostConfig.RestartPolicy.Name", "State.Status", "State.Running",
           "State.Restarting", "State.ExitCode", "State.Health", "State.OOMKilled", "State.Pid"]
-FORMAT = "\n".join("{{json ."+name+"}}" for name in FIELDS)
+# Health is absent (not null) in the Docker JSON for one-shot containers
+# without a healthcheck. Go template dot traversal fails on an absent map
+# key; index returns nil, which JSON encodes as null.
+FORMAT = "\n".join("{{json (index .State \"Health\")}}" if name=="State.Health" else "{{json ."+name+"}}" for name in FIELDS)
 
 def validated_release(policy, app, root=None, state=None):
     root = b.ROOT if root is None else root
@@ -202,6 +205,7 @@ def measure_host_capacity(policy,docker,phase):
     root=docker.run(["info","--format","{{.DockerRootDir}}"],30).strip()
     require(root.startswith("/") and Path(root).is_dir(),"Cannot inspect Docker storage")
     free=min(shutil.disk_usage(x).free for x in (b.ROOT,b.STATE,Path(root)))//(1024*1024)
-    out=validate_capacity(policy,values["MemAvailable"],values["MemTotal"],len(os.sched_getaffinity(0)),free,phase)
-    print(f"CAPACITY {phase}: RAM {values['MemAvailable']}/{out[0]} MiB, disk {free}/{out[2]} MiB")
-    return out
+    cpus=len(os.sched_getaffinity(0))
+    out=requirements(policy,phase)
+    print(f"CAPACITY {phase}: RAM {values['MemAvailable']}/{out[0]} MiB, CPU {cpus*1000}/{out[1]}m, disk {free}/{out[2]} MiB",flush=True)
+    return validate_capacity(policy,values["MemAvailable"],values["MemTotal"],cpus,free,phase)

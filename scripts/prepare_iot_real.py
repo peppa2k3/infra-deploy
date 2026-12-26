@@ -118,8 +118,17 @@ def stage_locked(policy,release,docker,root=Path(real.BASE)):
     """Pull and verify exact images without starting a single candidate service."""
     compose=model.data(real.compose_plan(policy,release)[0])
     pre.verify_provisioning(root)
-    for file in (root/COMPOSE,root/STATE):
-        h.need(not file.exists() and not file.is_symlink(),"Candidate metadata already exists; explicit recovery required")
+    if any(f.exists() or f.is_symlink() for f in (root/COMPOSE,root/STATE)):
+        # A dry admission check after pulls may have refused a previously
+        # staged candidate. Exact staged metadata with no containers can be
+        # safely replayed without prompting again or changing any resource.
+        state,old=checked_candidate(policy,root)
+        h.need(state["phase"]=="staged" and state["release"]==release and old==compose,
+               "Candidate metadata already exists; explicit recovery required")
+        h.need(not docker.run(["ps","-aq","--filter","label=com.docker.compose.project="+real.PROJECT],30).strip(),
+               "Unexpected existing candidate resources")
+        verify_image(docker,release)
+        return
     # Both immutable snapshots written before any Docker operation. Orphaned
     # files on a crash are intentionally refused; no public state is affected.
     atomic_write(root/COMPOSE,compose)
