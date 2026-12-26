@@ -40,7 +40,7 @@ StrictModes yes
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 AuthorizedKeysFile .ssh/authorized_keys
-AllowUsers infra-ci-control
+AllowUsers infra-ci-control infra-ci-iot
 PermitRootLogin no
 AllowTcpForwarding no
 PermitTTY no
@@ -115,3 +115,31 @@ if ssh -F /dev/null -T -p 22842 -i "$work/key" -o BatchMode=yes -o IdentitiesOnl
 if sudo -u infra-ci-control sudo -n /usr/local/sbin/infra-control-host other </dev/null; then echo "Unexpected sudo arguments accepted"; exit 1; fi
 sudo test -s /var/lib/infra-control-v2/audit.jsonl
 echo "PASS: real private client -> pinned SSH -> sudo broker -> two GHCR digests -> Traefik HTTPS -> rollback; no production or DNS."
+
+# Validate the separate real-IoT restricted account on disposable SSH fixture.
+# No real candidate exists in this web-only fixture, so status must refuse
+# cleanly and deploy is intentionally not invoked.
+if [[ -f "$repo/scripts/enroll_iot_remote.py" ]]; then
+  enroll_iot=(sudo /usr/bin/python3 -I -B "$repo/scripts/enroll_iot_remote.py")
+  snapshot > "$work/before-iot-enroll"
+  before_module="$(sudo sha256sum "$module")"
+  "${enroll_iot[@]}" | grep 'DRY RUN PASS'
+  if getent passwd infra-ci-iot >/dev/null; then echo "IoT dry run changed account"; exit 1; fi
+  if "${enroll_iot[@]}" --apply; then echo "IoT apply accepted without pinned approval"; exit 1; fi
+  "${enroll_iot[@]}" --apply --approve-pinned-iot-release | grep 'ENROLLMENT PASS'
+  "${enroll_iot[@]}" --apply --approve-pinned-iot-release | grep 'ENROLLMENT PASS'
+  snapshot > "$work/after-iot-enroll"
+  cmp "$work/before-iot-enroll" "$work/after-iot-enroll"
+  [[ "$(sudo sha256sum "$module")" == "$before_module" ]]
+  iot_ssh=(ssh -F /dev/null -T -p 22842 -i "$work/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$work/known" infra-ci-iot@127.0.0.1)
+  if "${iot_ssh[@]}" iot-release-status </dev/null >"$work/iot-status"; then echo "Unexpected healthy IoT status in web fixture"; exit 1; fi
+  python3 - "$work/iot-status" <<'PYFIX'
+import json,sys
+v=json.load(open(sys.argv[1]))
+assert v=={"result":"refused_or_failed","attempt":None}
+PYFIX
+  if "${iot_ssh[@]}" 'iot-release-status extra' </dev/null; then echo "Unexpected SSH argument acceptance"; exit 1; fi
+  if sudo -u infra-ci-iot sudo -n /usr/local/sbin/infra-iot-release-host arbitrary </dev/null; then echo "Unexpected sudo argument acceptance"; exit 1; fi
+  if sudo -u infra-ci-iot sudo -n /usr/bin/docker version </dev/null; then echo "Unexpected Docker privilege"; exit 1; fi
+  echo "PASS: exact IoT SSH enrollment, old control unchanged, privilege and command boundary."
+fi

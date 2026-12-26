@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+[ "$#" -eq 0 ] || exit 2
+case "${SSH_ORIGINAL_COMMAND:-}" in
+    iot-release-status) exec /usr/bin/sudo -n /usr/local/sbin/infra-iot-release-host status ;;
+    iot-release-deploy) exec /usr/bin/sudo -n /usr/local/sbin/infra-iot-release-host deploy ;;
+    *) exit 2 ;;
+esac

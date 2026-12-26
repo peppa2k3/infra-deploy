@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+[ "$#" -eq 1 ] || exit 2
+case "$1" in
+    status|deploy) ;;
+    *) exit 2 ;;
+esac
+exec /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C.UTF-8 /usr/bin/python3 -I -B /usr/local/lib/infra-iot-release-v1/scripts/iot_remote_release.py "$1"

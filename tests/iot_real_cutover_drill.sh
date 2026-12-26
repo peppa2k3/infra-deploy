@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] || exit 2
 scenario="${1:-success}"
-[[ "$scenario" == success || "$scenario" == failed-private-start || "$scenario" == failed-public-start || "$scenario" == dns-upgrade ]]
+[[ "$scenario" == success || "$scenario" == failed-private-start || "$scenario" == failed-public-start || "$scenario" == dns-upgrade || "$scenario" == remote-dns-upgrade ]]
 repo="$PWD";work="$(mktemp -d)"
 [[ ! -e /etc/infra-control-v2 && ! -e /var/lib/infra-control-v2 ]]
 for h in iot.techreview.io.vn profile.techreview.io.vn; do
@@ -119,7 +119,7 @@ PYINSPECT
   exit 1
 fi
 [[ "$(curl --noproxy '*' -fsS -D - -o /dev/null https://iot.techreview.io.vn/ | awk 'tolower($0) ~ /^x-infra-staging-revision:/ {gsub(/\r/,"");print $2}')" == "$before" ]]
-if [[ "$scenario" == dns-upgrade ]]; then
+if [[ "$scenario" == dns-upgrade || "$scenario" == remote-dns-upgrade ]]; then
   # Deliberately introduce misleading shorthand DNS records on the synthetic
   # shared proxy network, while the candidate DB/MQTT stay private.
   docker run -d --name fixture-legacy-dns --network control-ci-proxy --network-alias mongo --network-alias mosquitto \
@@ -141,7 +141,7 @@ sentinel="""const {MongoClient}=require('mongodb'); (async()=>{
 })().catch(()=>{process.exitCode=1})"""
 def record(d,cmd):
     d.run(cmd+["exec","-T","app","node","-e",sentinel],60)
-if scenario=="dns-upgrade":
+if scenario in ("dns-upgrade","remote-dns-upgrade"):
     # Old approved candidate under same immutable legacy bytes. Record data
     # before adding the shared network. Start its exact public Compose plan
     # without waiting, observe DNS, then inject a deterministic rollback.
@@ -199,7 +199,57 @@ PYFAIL
   docker volume inspect infra-iot-platform-real-v1_mongo infra-iot-platform-real-v1_mqtt >/dev/null
   echo "PASS: injected actual candidate failure restored exact demo, broker, profile containers and retained real volumes"
   runtime_hash="$(sudo sha256sum /etc/infra-control-v2/iot-real/runtime.env | awk '{print $1}')"
-  if [[ "$scenario" == dns-upgrade ]]; then
+  if [[ "$scenario" == remote-dns-upgrade ]]; then
+    # Snapshot the existing credentials/grants and installed original broker.
+    # The new enrollment may add only its own independent root-owned files.
+    sudo sha256sum /var/lib/infra-ci-control/.ssh/authorized_keys /etc/sudoers.d/infra-ci-control \
+      /etc/infra-control-v2/policy.json /etc/infra-control-v2/installation.json > "$work/control-before-enroll"
+    sudo /usr/bin/python3 -I -B scripts/enroll_iot_remote.py
+    if getent passwd infra-ci-iot >/dev/null; then echo 'Enrollment preview unexpectedly created user'; exit 1; fi
+    sudo /usr/bin/python3 -I -B scripts/enroll_iot_remote.py --apply --approve-pinned-iot-release
+    sudo /usr/bin/python3 -I -B scripts/enroll_iot_remote.py --apply --approve-pinned-iot-release
+    sudo sha256sum /var/lib/infra-ci-control/.ssh/authorized_keys /etc/sudoers.d/infra-ci-control \
+      /etc/infra-control-v2/policy.json /etc/infra-control-v2/installation.json > "$work/control-after-enroll"
+    cmp "$work/control-before-enroll" "$work/control-after-enroll"
+    [[ "$(id -Gn infra-ci-iot)" == infra-ci-iot ]]
+    [[ "$(sudo sha256sum /usr/local/lib/infra-control-v2/control_v2/broker.py | awk '{print $1}')" == "$original_broker" ]]
+    ssh-keygen -t ed25519 -q -N '' -f "$work/iot-hostkey"
+    printf '[127.0.0.1]:22843 %s\n' "$(awk '{print $1,$2}' "$work/iot-hostkey.pub")" > "$work/iot-known"
+    cat > "$work/iot-sshd.conf" <<SSHD
+Port 22843
+ListenAddress 127.0.0.1
+HostKey $work/iot-hostkey
+PidFile $work/iot-sshd.pid
+UsePAM yes
+PubkeyAuthentication yes
+StrictModes yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthorizedKeysFile .ssh/authorized_keys
+AllowUsers infra-ci-iot infra-ci-control
+PermitRootLogin no
+AllowTcpForwarding no
+PermitTTY no
+SSHD
+    sudo /usr/sbin/sshd -t -f "$work/iot-sshd.conf"
+    sudo /usr/sbin/sshd -f "$work/iot-sshd.conf"
+    remote=(ssh -F /dev/null -T -p 22843 -i "$work/key" -o BatchMode=yes -o IdentitiesOnly=yes \
+      -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$work/iot-known" \
+      -o GlobalKnownHostsFile=/dev/null -o ClearAllForwardings=yes -o ForwardAgent=no \
+      infra-ci-iot@127.0.0.1)
+    if "${remote[@]}" 'id' </dev/null; then echo 'Unexpected remote shell';exit 1;fi
+    if "${remote[@]}" 'iot-release-deploy extra' </dev/null; then echo 'Unexpected extra args accepted';exit 1;fi
+    if sudo -u infra-ci-iot sudo -n /usr/local/sbin/infra-iot-release-host arbitrary </dev/null; then echo 'Unexpected sudo args accepted';exit 1;fi
+    if sudo -u infra-ci-iot sudo -n /usr/local/sbin/infra-control-host </dev/null; then echo 'Unexpected old control sudo grant';exit 1;fi
+    if sudo -u infra-ci-iot docker ps >/dev/null 2>&1; then echo 'Unexpected direct Docker privilege';exit 1;fi
+    "${remote[@]}" iot-release-status </dev/null | tee "$work/remote-status"
+    grep -F 'demo_healthy_candidate_stopped' "$work/remote-status"
+    "${remote[@]}" iot-release-deploy </dev/null | tee "$work/remote-deploy"
+    tail -n1 "$work/remote-deploy" | python3 -c 'import json,sys;r=json.load(sys.stdin);assert r["result"]=="deployed" and r["health"]=="healthy" and r["attempt"]["outcome"]=="completed"'
+    "${remote[@]}" iot-release-deploy </dev/null | tee "$work/remote-replay"
+    tail -n1 "$work/remote-replay" | python3 -c 'import json,sys;r=json.load(sys.stdin);assert r["result"]=="already_healthy" and r["health"]=="healthy"'
+    echo "PASS actual pinned SSH, one-time exact remote DNS upgrade+cutover, replay verified, no shell/Docker/broad sudo or old control mutation"
+  elif [[ "$scenario" == dns-upgrade ]]; then
     storage_ids="$(docker ps -aq --filter label=com.docker.compose.project=infra-iot-platform-real-v1 --filter label=com.docker.compose.service=mongo | sort)"
     mqtt_ids="$(docker ps -aq --filter label=com.docker.compose.project=infra-iot-platform-real-v1 --filter label=com.docker.compose.service=mosquitto | sort)"
     sudo /usr/bin/python3 -I -B scripts/upgrade_iot_dns_candidate.py
@@ -210,6 +260,7 @@ PYFAIL
     [[ "$(sudo sha256sum /etc/infra-control-v2/iot-real/runtime.env | awk '{print $1}')" == "$runtime_hash" ]]
     echo "PASS: upgraded only exact stopped stateless app; persistent services and credentials unchanged"
   fi
+  if [[ "$scenario" != remote-dns-upgrade ]]; then
   if ! sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py --retry; then
     # Disposable fixture only: project mount destinations, not bind sources,
     # env or secrets. Diagnose upstream image-declared anonymous volumes.
@@ -220,6 +271,7 @@ PYFAIL
   fi
   [[ "$(curl --noproxy '*' -fsS -D - -o /dev/null https://iot.techreview.io.vn/ | awk 'tolower($0) ~ /^x-infra-staging-revision:/ {gsub(/\r/,"");print $2}')" == "$before" ]]
   sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py --retry --apply --approve-public-mqtt --approve-demo-downtime
+  fi
   [[ "$(sudo sha256sum /etc/infra-control-v2/iot-real/runtime.env | awk '{print $1}')" == "$runtime_hash" ]]
   sudo /usr/bin/python3 -I -B - <<'PYRETAINED'
 import sys
@@ -238,7 +290,7 @@ PYRETAINED
 else
   sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py --apply --approve-public-mqtt --approve-demo-downtime
 fi
-if [[ "$scenario" == dns-upgrade ]]; then
+if [[ "$scenario" == dns-upgrade || "$scenario" == remote-dns-upgrade ]]; then
   real_mongo="$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' infra-iot-platform-real-v1-mongo-1)"
   resolved="$(docker exec infra-iot-platform-real-v1-app-1 node -e "require('node:dns').lookup('infra-iot-platform-real-v1-mongo-1',{family:4,all:true},(e,a)=>{if(e)process.exit(1);console.log(a.map(x=>x.address).join('\n'))})" | sort -u)"
   [[ "$resolved" == "$real_mongo" ]]
