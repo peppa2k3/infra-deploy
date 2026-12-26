@@ -109,7 +109,9 @@ class BrokerTests(unittest.TestCase):
         app_domain=APP+".staging.techreview.io.vn"
         self.d.labels["other"]={"traefik.http.routers.other.rule":f"Host(\x60{app_domain}\x60)"}
         with self.assertRaisesRegex(Rejected,"overlaps"): self.b.handle(E)
-        self.d.labels={}; self.b.handle(E)
+        self.d.labels["other"]={"traefik.http.routers.other.rule":
+            'Host(\x60techreview.io.vn\x60) && (PathPrefix(\x60/api/\x60) || PathPrefix(\x60/uploads/\x60) || PathPrefix(\x60/socket.io/\x60))'}
+        self.b.handle(E)
         self.d.labels["other"]={"traefik.http.routers.other.rule":"PathPrefix(\x60/\x60)"}
         with self.assertRaisesRegex(Rejected,"ambiguous"): self.b.handle(A)
     def test_quota_and_memory(self):
@@ -179,3 +181,65 @@ class TemplateTests(unittest.TestCase):
         for s in ('Host("profile.example")','HostRegexp(\x60.*\x60)','!Host("other.example")',
                   'Host("a.example") || PathPrefix(\x60/\x60)'):
             self.assertFalse(rule_disjoint(s,"profile.example"))
+
+    def test_grouped_host_rule_regression(self):
+        name = "profile.techreview.io.vn"
+        safe = (
+            'Host(\x60techreview.io.vn\x60) && (PathPrefix(\x60/api/\x60) || PathPrefix(\x60/uploads/\x60) || PathPrefix(\x60/socket.io/\x60))',
+            'Host(\x60dangngochai.io.vn\x60) && PathPrefix(\x60/api\x60)',
+            '((Host("WWW.TECHREVIEW.IO.VN.")))',
+            '(Path("/login") || PathPrefix("/api/")) && Host("outside.example")',
+            '(Host("a.example") && Path("/")) || (Host("b.example") && PathPrefix("/x"))',
+            'Host("a.example") || Host("b.example") && PathPrefix("/")',
+            'Host("a.example") && (Path("/a") || (Host("b.example") && Path("/b")))',
+            '\tHost ( "a.example" ) \t',
+        )
+        for rule in safe:
+            with self.subTest(rule=rule):
+                self.assertTrue(rule_disjoint(rule,name))
+    def test_rule_guard_adversarial(self):
+        name = "profile.techreview.io.vn"
+        unsafe = (
+            'Host("techreview.io.vn") || (PathPrefix("/api") || PathPrefix("/"))',
+            'Host("techreview.io.vn") && PathPrefix("/api") || PathPrefix("/")',
+            'Host("techreview.io.vn") || Host("PROFILE.TECHREVIEW.IO.VN.")',
+            'Host("profile.techreview.io.vn") && (PathPrefix("/api/") || PathPrefix("/uploads/"))',
+            'Host("a.example") && !Path("/admin")',
+            'Host("a.example") && HostRegexp(\x60.*\x60)',
+            'Host("a.example") && (PathPrefix("/x") || Unknown("/"))',
+            'Host("a.example") && PathRegexp(".*")',
+            'Host("a.example") && (PathPrefix("/x") || )',
+            'Host("a.example") && (PathPrefix("/x")',
+            'Host("a.example") && PathPrefix("/x"))',
+            'Host("a.example") && PathPrefix()',
+            'Host("a.example", "profile.techreview.io.vn")',
+            'Host("a.example")PathPrefix("/x")',
+            'Host("a.example") ||| Host("b.example")',
+            'Host("a.example") && PathPrefix(\x60\\x60)\x60)',
+            'Host("a.example") && PathPrefix("x")',
+            'Host("a.example") && PathPrefix("/\\\\")',
+            'Host("a..example")',
+            'Host("a.example..")',
+            'Host("a.example") # comment',
+            'Host("a.example")\n',
+            "",
+            "(" * 33 + 'Host("a.example")' + ")" * 33,
+            'Host("a.example")' + " " * 4096,
+            " || ".join(['Host("a.example")'] * 65),
+        )
+        for rule in unsafe:
+            with self.subTest(rule=rule[:80]):
+                self.assertFalse(rule_disjoint(rule,name))
+
+    def test_matcher_operators_inside_literal_cannot_be_parsed_as_code(self):
+        self.assertFalse(rule_disjoint('PathPrefix(\x60/ || Host("a.example")\x60)',"profile.example"))
+        self.assertFalse(rule_disjoint('Host(\x60a.example") || Host("profile.example\x60)',"profile.example"))
+
+    def test_upgrade_bundle_digests(self):
+        from scripts import upgrade_control_router as upgrade
+        self.assertEqual(upgrade.FROM, "8bcb071706e1ae43aee9de941fa27c3efc3065bf")
+        for rel, mode, old_hash in upgrade.FILES:
+            with self.subTest(rel=rel):
+                target = upgrade.NEW_BROKER if rel == "control_v2/broker.py" else old_hash
+                self.assertEqual(upgrade.sha((BASE/rel).read_bytes()), target)
+                self.assertIn(mode, (0o644, 0o755))

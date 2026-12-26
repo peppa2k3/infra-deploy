@@ -17,7 +17,10 @@ p.update(owner="nginx",zone="example.test",staging_zone="staging.example.test",r
 p["proxy"].update(network="control-ci-proxy",resolver="ci")
 open(sys.argv[1],"w").write(json.dumps(p))
 PY
-cmd=(sudo /usr/bin/python3 -I -B scripts/bootstrap_control.py --policy "$work/policy.json" --public-key "$work/key.pub")
+# Install the actual, previously released broker to reproduce the live upgrade path.
+git fetch --quiet --no-tags --depth=1 origin 8bcb071706e1ae43aee9de941fa27c3efc3065bf
+git worktree add --quiet --detach "$work/old-release" 8bcb071706e1ae43aee9de941fa27c3efc3065bf
+cmd=(sudo /usr/bin/python3 -I -B "$work/old-release/scripts/bootstrap_control.py" --policy "$work/policy.json" --public-key "$work/key.pub")
 "${cmd[@]}"
 if getent passwd infra-ci-control >/dev/null; then echo "Dry run changed host" >&2; exit 1; fi
 if ! "${cmd[@]}" --apply; then
@@ -61,7 +64,45 @@ b={**common,"op":"deploy","expected":"a"*40,"release":"b"*40,"images":{"web":rep
 for fn,v in (("first",[enroll,a]),("second",[b]),("rollback",[{**common,"op":"rollback","expected":"b"*40,"to":"a"*40}]),("status",[{**common,"op":"status"}])):
  (p/(fn+".json")).write_text(json.dumps(v))
 PY
-cp "$work/first.json" requests/current.json; run
+# Legitimate existing grouped Traefik rule; old guard refuses it. Leave the running
+# container and its routing configuration untouched throughout the upgrade.
+docker run -d --name existing-grouped-rule --network control-ci-proxy \
+  --label traefik.enable=true --label traefik.http.routers.existing.entrypoints=websecure \
+  --label 'traefik.http.routers.existing.rule=Host(`techreview.example.test`) && (PathPrefix(`/api/`) || PathPrefix(`/uploads/`) || PathPrefix(`/socket.io/`))' \
+  --label traefik.http.services.existing.loadbalancer.server.port=8080 \
+  ghcr.io/nginx/nginx-unprivileged@sha256:b21a4fb0c5ab736b3f6f6f268d1b99880a1e5b3d45bab58791280ec317aaa25d >/dev/null
+before_route="$(docker inspect --format '{{.Id}} {{.State.Running}} {{json .Config.Labels}}' existing-grouped-rule)"
+cp "$work/first.json" requests/current.json
+if run >"$work/old-result" 2>&1; then echo "Old broker unexpectedly enrolled grouped rule"; exit 1; fi
+grep -F 'Existing HTTPS router overlaps or is ambiguous' "$work/old-result"
+sudo test ! -e /etc/infra-control-v2/apps/nginx-unprivileged
+sudo test ! -e /var/lib/infra-control-v2/releases/nginx-unprivileged
+upgrade=(sudo /usr/bin/python3 -I -B "$repo/scripts/upgrade_control_router.py")
+module=/usr/local/lib/infra-control-v2/control_v2/broker.py
+snapshot(){ sudo sha256sum /etc/infra-control-v2/{policy,installation}.json /etc/sudoers.d/infra-ci-control \
+        /var/lib/infra-ci-control/.ssh/authorized_keys /var/lib/infra-control-v2/audit.jsonl \
+        /usr/local/lib/infra-control-v2/control_v2/{model,serve,__init__}.py \
+        /usr/local/lib/infra-control-v2/infra_deploy/*.py /usr/local/sbin/infra-control-{key,host}; }
+snapshot > "$work/before-preserve"
+before_module="$(sudo sha256sum "$module")"
+"${upgrade[@]}" | grep 'DRY RUN PASS'
+[[ "$(sudo sha256sum "$module")" == "$before_module" ]]
+# These deliberate modifications are permitted only in the disposable CI fixture.
+sudo chmod 0664 "$module"
+if "${upgrade[@]}" --apply; then echo "Unexpected mode-drift acceptance"; exit 1; fi
+sudo chmod 0644 "$module"
+if sudo flock /var/lib/infra-control-v2/lock "${upgrade[@]:1}" --apply; then echo "Upgrade unexpectedly bypassed broker lock"; exit 1; fi
+if sudo -u infra-ci-control sudo -n /usr/bin/python3 -I -B "$repo/scripts/upgrade_control_router.py" --apply; then
+  echo "Control key account unexpectedly allowed to upgrade"; exit 1
+fi
+"${upgrade[@]}" --apply | grep 'UPGRADE PASS'
+sudo cmp "$module" "$repo/control_v2/broker.py"
+"${upgrade[@]}" --apply | grep 'ALREADY UPDATED'
+snapshot > "$work/after-preserve"
+cmp "$work/before-preserve" "$work/after-preserve"
+[[ "$(docker inspect --format '{{.Id}} {{.State.Running}} {{json .Config.Labels}}' existing-grouped-rule)" == "$before_route" ]]
+echo "PASS: real previous release failed closed, admin-only dry-run and atomic one-module upgrade, original policy/key/sudo/audit/router preserved."
+run
 curl --noproxy '*' --fail --silent --show-error "https://$host/" >/dev/null
 cp "$work/second.json" requests/current.json; run
 cp "$work/rollback.json" requests/current.json; run

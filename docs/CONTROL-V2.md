@@ -58,3 +58,20 @@ Enroll ghi nguyên thư mục atomically; deploy dùng khóa chung và journal. 
 - Broker kiểm tra project labels **và tên** container/network/volume trước khi nhận target, từ chối v1 paths và router names/domain Docker trùng, từ chối HTTPS rules mơ hồ. Không thể kiểm kê router do provider ngoài Docker hoặc rule mặc định Traefik tự sinh nếu không có explicit labels: operator phải thực sự dành riêng suffix/alias, xác nhận không trùng và cấu hình `exposedByDefault=false` trước khi bật. Xác minh external DNS/TLS và route sau deploy.
 - Chỉ audit op/app/release/outcome/thời điểm, audit nội bộ tối đa khoảng 2 MiB trong state; không ghi private key/env vào log. Không tự delete tài nguyên. Không cấp quyền live production hay migration stack cũ.
 - Chưa có secrets rotation, offsite backup/restore, queue delivery exactly-once, DNS provider adapter, provenance attestation hay bảo đảm zero downtime. Dùng CAS và tuần tự một ý định cho mỗi lần triển khai. Production cần quy trình riêng.
+
+## Bản vá admin: nhóm PathPrefix trong Traefik
+
+Nếu broker ban đầu được cài từ commit `8bcb071706e1ae43aee9de941fa27c3efc3065bf` và trả lỗi `Existing HTTPS router overlaps or is ambiguous` vì router cũ dùng `Host(...) && (PathPrefix(...) || PathPrefix(...))`, dùng đúng bản vá một file. Broker mới phân tích toàn bộ grammar Host/Path/PathPrefix, dấu ngoặc, AND/OR; chỉ chấp nhận rule có thể chứng minh ràng buộc ngoài domain staging. Rule OR cho phép host bất kỳ, matcher regex/negation/không hỗ trợ, cú pháp hỏng, hoặc có thể trùng domain vẫn bị từ chối. Không tắt kiểm tra route.
+
+Chờ workflow đang chạy kết thúc. Trong checkout của **admin**, fetch nhánh `feat/typed-staging-control-v2`, checkout detached đúng full SHA đã review và có cả bốn CI job PASS. Chạy từ thư mục repo:
+
+```bash
+git rev-parse HEAD
+sudo /usr/bin/python3 -I -B scripts/upgrade_control_router.py
+# DRY RUN PASS rồi chạy:
+sudo /usr/bin/python3 -I -B scripts/upgrade_control_router.py --apply
+```
+
+Bản vá kiểm tra root ownership/mode, SHA256 của toàn bộ module/wrapper cũ, policy/SSH key khớp installation marker và sudo rule thực tế. Giữ lock broker, thay duy nhất `/usr/local/lib/infra-control-v2/control_v2/broker.py` bằng atomic rename và verify SHA256. Không thay khóa, policy, SSH, sudo hoặc state release, không restart daemon hay container; không nhận lệnh nâng cấp từ CI. Nếu broker chưa từng được gọi, apply tạo lock file bình thường. Chạy lại cùng bản vá là no-op. Nếu hệ thống có file drift hoặc đang xử lý deploy, dừng và báo lỗi để admin kiểm tra. Không dùng lệnh ghi đè thủ công.
+
+Nếu lần trước thất bại ở kiểm tra route trước enrollment, không có app config/volume mới; sau upgrade thành công, gửi lại đúng intent đã duyệt. Với lần trước đã enrolled/pending, dùng đúng state và digest theo quy trình status/CAS ở trên.

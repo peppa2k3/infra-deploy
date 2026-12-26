@@ -35,12 +35,86 @@ def available_mib():
     raise Rejected("Cannot measure available memory")
 
 
+# Conservative Traefik rule grammar: single literal Host/Path/PathPrefix,
+# parentheses, && and ||. Unknown matchers, escaped strings, or malformed
+# grammar always fail closed, even in a conjunct that otherwise proves a bound.
+_RULE_TOKEN = re.compile(r'[ \t]*(?:(?P<op>&&|\|\||[()])|(?P<matcher>Host|PathPrefix|Path)(?![A-Za-z0-9_])|(?P<literal>\x60[^\x60\\\r\n]*\x60|"[^"\\\r\n]*"))')
+_RULE_PATH = re.compile(r"/[A-Za-z0-9_~!$&'*+.,/:=@%\-]*")
+
+
 def rule_disjoint(rule, domain):
-    """Prove a different literal Host. Ambiguous OR/NOT/regexp/default rules need local review."""
-    host = r"Host\s*\(\s*(?:\x60([A-Za-z0-9.-]+)\x60|\"([A-Za-z0-9.-]+)\")\s*\)"
-    # A conservative subset; deny ambiguous compound matches on the HTTPS entrypoint.
-    m = re.fullmatch(r"\s*" + host + r"(?:\s*&&\s*(?:Path|PathPrefix)\s*\(\s*\x60[^()|!\x60]*\x60\s*\))?\s*", rule)
-    return m is not None and (m.group(1) or m.group(2)).lower().rstrip(".") != domain
+    """Prove every accepted branch requires a different literal Host.
+
+    AND is disjoint if either operand is disjoint; OR only if both are.
+    Parse both sides before combining (no boolean short-circuit on syntax).
+    This is deliberately a subset, not a general Traefik evaluator.
+    """
+    from .model import DOMAIN
+    if type(rule) is not str or len(rule) > 4096:
+        return False
+    source = rule.strip(" \t")
+    tokens, pos = [], 0
+    while pos < len(source):
+        m = _RULE_TOKEN.match(source, pos)
+        if not m or len(tokens) >= 256:
+            return False
+        tokens.append((m.lastgroup, m[m.lastgroup]))
+        pos = m.end()
+    i = 0
+
+    def peek():
+        return tokens[i] if i < len(tokens) else (None, None)
+
+    def take(kind, value=None):
+        nonlocal i
+        t = peek()
+        if t[0] != kind or (value is not None and t[1] != value):
+            raise ValueError("Unsupported rule grammar")
+        i += 1
+        return t[1]
+
+    def atom(depth):
+        if depth > 32:
+            raise ValueError("Rule nesting limit")
+        if peek() == ("op", "("):
+            take("op", "(")
+            result = expr(depth + 1)
+            take("op", ")")
+            return result
+        name = take("matcher")
+        take("op", "(")
+        literal = take("literal")[1:-1]
+        take("op", ")")
+        if name == "Host":
+            canonical = literal.lower().removesuffix(".")
+            if not literal.isascii() or not re.fullmatch(DOMAIN, canonical):
+                raise ValueError("Unsupported Host literal")
+            return canonical != domain.lower().removesuffix(".")
+        if not _RULE_PATH.fullmatch(literal):
+            raise ValueError("Unsupported path literal")
+        return False
+
+    def conjunction(depth):
+        result = atom(depth)
+        while peek() == ("op", "&&"):
+            take("op", "&&")
+            right = atom(depth)
+            result = result or right
+        return result
+
+    def expr(depth):
+        result = conjunction(depth)
+        while peek() == ("op", "||"):
+            take("op", "||")
+            right = conjunction(depth)
+            result = result and right
+        return result
+
+    try:
+        result = expr(0)
+        return i == len(tokens) and result
+    except ValueError:
+        return False
 
 
 class VerifiedController(Controller):
