@@ -1,0 +1,23 @@
+name: Actual pinned IoT device enrollment
+on:
+  push:
+    branches: [feat/iot-device-enrollment]
+permissions:
+  contents: read
+jobs:
+  unit:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tests -p 'test_*.py' -v
+      - run: bash -n tests/iot_device_enrollment_drill.sh && git diff --check
+  canonical-broker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: bash tests/iot_device_enrollment_drill.sh
