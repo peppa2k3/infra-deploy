@@ -117,7 +117,7 @@ def verify_provisioning(root):
     serverkey=h.run(["/usr/bin/openssl","pkey","-in",str(root/"mqtt/certs/server.key"),"-pubout"])
     h.need(certkey and certkey==serverkey,"Candidate certificate and server key differ")
 
-def preflight_locked(require_provisioned=True):
+def preflight_locked(require_provisioned=True, *, maintenance=False):
     """Read-only exact checks; caller holds existing operation lock."""
     # Reuse exact installed-file/key/sudo verification while requiring BOTH active bindings.
     previous=demo.profile_snapshot
@@ -135,7 +135,16 @@ def preflight_locked(require_provisioned=True):
     for line in Path("/proc/meminfo").read_text().splitlines():
         k,_,v=line.partition(":")
         if k in ("MemTotal","MemAvailable"): m[k]=int(v.split()[0])//1024
-    capacity(p,m.get("MemAvailable",0),m.get("MemTotal",0),len(os.sched_getaffinity(0)),free)
+    if maintenance:
+        from control_v2 import iot_phase_capacity as phases
+        # Never substitute idle-load estimates for verified hard limits. The
+        # settled init/migrate one-shots are provably NOT running, and the
+        # transaction stops only the old demo before starting real services.
+        h.need(p["reserve_mib"]>=512,"Maintenance requires at least 512 MiB reserve")
+        phases.validate_live_projects(p,d)
+        phases.measure_host_capacity(p,d,"before_stop")
+    else:
+        capacity(p,m.get("MemAvailable",0),m.get("MemTotal",0),len(os.sched_getaffinity(0)),free)
     broker=Broker(root=b.ROOT,state=b.STATE,docker=d)
     broker.check_routes(model.binding(p,real.APP,real.APP,"web8080-v1"),True)
     # Refuse rather than adopt any candidate namespace resources.

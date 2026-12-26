@@ -1,112 +1,94 @@
-# Real IoT admin migration and rollback
+# Real IoT controlled maintenance migration and rollback
 
-The installed demo alias `iot-platform` is still a web8080-v1 application. Do not
-submit the real image to that alias. It intentionally lacks runtime credentials
-and dependencies. The generic control engine forbids public host port bindings
-and bind mounts. This branch does not alter that restriction, its installed
-broker files, SSH permissions, or the control policy. The read-only preflight and renderer remain separate from the dedicated root-only migration transaction. The restricted generic SSH broker is unchanged.
+The existing IoT alias is a simple web demo. Do **not** send the real image to
+that generic alias: the real app needs private Mongo/MQTT dependencies and
+unique credentials. This admin-only migration uses the exact published image
+tested in the application release CI:
+`772585bad64c7da8f5da53bdd0aaf1b6ae79ae2b`,
+`ghcr.io/peppa2k3/iot-platform@sha256:83d545c7ee87b7681ad2831f62f2aa8f7e33fa4693091fbd2f886b38f53bdb7c`.
 
-## Resources and gates
+## Phase-aware, hard-cap admission
+
+This is a **maintenance cutover**, with a brief outage of the existing
+read-only IoT demo only. Unlike the overlap edition, it never runs the demo
+at the same time as the new private real stack. Existing profile and other
+services are not stopped, restarted or reconfigured.
 
 | Component | RAM MiB | mCPU |
 |---|---:|---:|
-| MongoDB | 512 | 150 |
-| App (HTTP+API on 8080) | 192 | 200 |
-| Mosquitto | 64 | 100 |
-| Real stack | 768 | 450 |
-| Existing managed profile | 1280 | 1550 |
-| Combined | 2048 | 2000 |
+| Profile web and PostgreSQL (always running) | 832 | 1050 |
+| Profile initdb and migration jobs (completed, not running) | 448 | 500 |
+| Existing IoT demo (stopped before new services start) | 192 | 250 |
+| Real MongoDB | 512 | 150 |
+| Real app | 192 | 200 |
+| Real Mosquitto | 64 | 100 |
+| Real stack total | 768 | 450 |
+| Maintenance/real steady caps (profile active + real) | 1600 | 1500 |
+| Future profile full peak + real | 2048 | 2000 |
 
-The installed managed quota is 1536 MiB/2000m. Real operation will require a
-deliberate admin-only migration to exactly 2048 MiB/2000m; do not lower profile
-limits. With its 512 MiB reserve, conservative available RAM is 2560 MiB.
-Disk margin: minimum free storage plus 2048 MiB for isolated candidate/rollback.
-The previous host measurement does **not** meet the RAM guard. Preparing a private candidate while the demo remains active temporarily caps at 2250m CPU and 2240 MiB managed RAM, so overlap preflight additionally requires 3+ logical CPUs and 2752 MiB available RAM. Two-CPU maintenance cutover would require an explicitly authorized downtime window and separate tested recovery plan, which this candidate does not implement. Recommend 4 CPU/6–8 GiB RAM before provisioning.
+The admin must have **at least 2112 MiB MemAvailable** (1600 hard caps +
+512 reserve), at least 2 logical CPUs, and at least 6144 MiB free space
+assuming the original 4096 MiB storage reserve. The original configured
+reserve is never reduced. The script verifies all exact profile/demo
+images, settled state, per-service Docker configuration and actual kernel
+cgroup memory/CPU limits. The two profile one-shot services must be present,
+finished successfully and never restart automatically. Admission is checked
+before staging, after the image pulls and again after the demo stops, while
+holding the global broker lock. Current RAM or swap is not credited.
 
-The fixed review model in `control_v2/iot_real_candidate.py` returns a private
-candidate by default. It uses immutable upstream Mongo/Mosquitto digests and a
-single app digest under ghcr.io/peppa2k3/iot-platform. Named volumes are
-exclusive to the new project `infra-iot-platform-real-v1`. No external
-ports/Traefik labels in private candidate. A reviewed public form adds only
-MQTT TLS 8883 and the exact Traefik route to 8080. TCP 1883 and 27017 remain
-unpublished. Mongo init grants readWrite on iot only to app; broker configuration
-directory is mounted read-only, individual cert/key files read-only, never the
-CA signing key. Credentials are provisioned separately by admin in
-`/etc/infra-control-v2/iot-real/`, not sent in a control intent.
+The old generic broker cannot be allowed to start new profile migration jobs
+during or after cutover without reserving the real IoT capacity. Under the
+same lock, before any real service starts, this release atomically installs
+an exact restrictive guard into that one broker file. It reloads the policy
+under the lock, validates the real stack caps, and requires the full future
+profile peak of **2560 MiB available RAM** and 2000m CPU for profile
+deploy/rollback. It refuses mutations with incomplete/unknown IoT state.
+Existing profile continues to serve requests and status remains available.
+A low-memory VPS can serve both apps, but future profile deploy or rollback
+may be refused until capacity is increased. No new remote privileges, no
+arbitrary commands, no other broker/template changes. The original exact
+broker is restored on verified rollback to demo.
 
-Run **read-only** on the VPS after checkout of this branch's exact reviewed
-commit:
+## Admin commands
 
-    sudo /usr/bin/python3 -I -B scripts/preflight_control_iot_real.py
+Use only the exact infrastructure commit whose isolated Docker maintenance
+success **and failure recovery** jobs passed. No live deployment is
+performed by CI.
 
-It validates exact installed files and marker, the expected demo digest and
-journal, profile compatibility, quotas/capacity, route/port conflict, absence
-of candidate resources, and prepared credentials/config ownership. It does not
-modify any file or start/stop any workload. Refusal is a blocker, not instruction
-to bypass the guard.
+    sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py
 
-## Required next-stage admin migration design (not yet implemented/approved)
+The dry run checks current capacity, all exact project identities, route
+and port ownership, and refuses any drift. No secrets are requested or
+settings changed. If it passes, review 8883/TCP ingress at the provider
+firewall and explicitly approve the temporary **IoT demo only** outage:
 
-1. Freeze typed control operations under the broker's existing global lock.
-   Re-run preflight and backup exact installed broker/policy/marker, both app
-   binding directories, runtime checksums and release journals into root-only
-   storage. Keep profile and legacy services unchanged. Do not export secrets.
-2. Install a narrowly-scoped migration journal, with expected old hashes and
-   candidate digest, before changing anything. Rollback must use those exact
-   hashes and the retained demo image, not mutable tags. Preserve all volumes.
-3. With sufficient *temporary* headroom, run the private candidate with
-   disposable generated credentials and separate named volumes; verify app
-   health, Mongo authenticated app role, MQTT TLS and ACL, simulator,
-   negative-auth, resource ceilings and actual HTTP session. Stop candidate;
-   remove only its explicitly identified disposable resources. Never remove
-   real data or existing demo/profile volumes.
-4. Before cutting over, repeat preflight in the same locked transaction. The
-   live project must remain distinct from demo and candidate fixtures. Start
-   real services privately, with production provisioned credentials and
-   dedicated persisted volumes. Verify readiness independently. Only now
-   stop the exact managed demo web container and expose the reviewed TLS port
-   and Traefik route; inspect HTTPS and MQTT cert/health and a synthetic device.
-5. Commit journal/policy/install marker and binding transition **only as a
-   recoverable transaction** after route validation. Future typed operations
-   must reserve the real stack’s 768 MiB/450m and app slot even if its old binding
-   is archived; deny concurrent generic enrollment/deploy for this domain and
-   project. Operations must be restricted to the reviewed real-app template and exact image
-   namespace; the original generic broker must not be loosened globally.
-6. Inject failure at every step in isolated Docker and SSH fixture before real
-   use. On failure stop only real services, withdraw real labels/port, restore
-   the exact demo release and route, and restore prior metadata under lock, including the old profile-compatible policy and original demo binding/journal. Verify the restored demo image fingerprint and profile HTTPS before unfreezing the control plane.
-   Keep real Mongo/MQTT state on disk; no volume deletion. Prove the profile
-   stays healthy throughout, repeated migration and rollback are idempotent,
-   and no mixed demo/real journal is accepted.
+    sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py --apply --approve-public-mqtt --approve-demo-downtime
 
-The dedicated migration command has a pinned real image verified by the application release CI:
-`772585bad64c7da8f5da53bdd0aaf1b6ae79ae2b`,
-`ghcr.io/peppa2k3/iot-platform@sha256:83d545c7ee87b7681ad2831f62f2aa8f7e33fa4693091fbd2f886b38f53bdb7c`.
-Only use the specific infra commit whose **isolated Docker migration and rollback** CI passed. No live VPS deployment has been performed by the branch.
+If unprovisioned, a reviewed helper creates unique root-owned secrets and
+MQTT CA/certificate; paste or type a generated 64-hex admin password in
+the hidden prompt from a password manager. Never send passwords/private
+keys in chat. Record the admin password locally.
 
-## One admin command after the VPS meets overlap admission
+The command stages immutable images first, saves a recovery journal,
+installs the narrow future-capacity guard, archives exact demo metadata and
+stops only the demo. It starts the candidate privately, checks resource
+limits, service isolation and authenticated owner/API health before
+activating the HTTPS route and fixed direct MQTT/TLS port 8883. Mongo 27017
+and plaintext MQTT 1883 remain internal. The dedicated real volumes are
+not removed. The existing HTTPS profile route and exact profile containers
+are verified; no DNS, provider firewall, SSH or Traefik daemon settings are
+changed. Confirm the TCP8883 ingress rule at VPS provider separately.
 
-In the pinned trusted infra checkout (root-only admin account, not the restricted CI account):
+If the candidate fails or new capacity check fails after the stop, the
+transaction automatically withdraws the candidate and restores the exact
+demo metadata, router, policy and original broker. After interruption, or
+to return deliberately to the demo:
 
-```sh
-sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py
-```
+    sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py --rollback
+    sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py --rollback --apply
 
-Dry run checks current exact profile+demo, capacity and route/port; it does not ask for secrets or modify the server.
-
-If and only if that passes, the admin has reviewed the fixed 8883/TCP ingress at the provider firewall, and approves the public MQTT listener:
-
-```sh
-sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py --apply --approve-public-mqtt
-```
-
-The exact pinned app release is embedded (no tag or arbitrary Compose input). For first provisioning the command invokes a reviewed helper with a hidden `iot-admin` 64-hex password prompt; keep that generated password in a password manager. Other credentials/CA remain root-owned. Private candidate must pass image identity, all resource/network checks and authenticated API health/owner before public activation. Generic policy is narrowed to the existing profile reservation while the separate real controller owns the IoT domain; no new generic app slot until a capacity review. The demo's exact binding and journal are archived root-only, its container is stopped but not deleted. Public health checks include image marker, Mongo/MQTT readiness and certificate trust, and profile is rechecked. No SSH/sudo permissions increased. Never use the old generic demo intent to deploy the real image.
-
-If a migration fails, inspect the admin result. Automatic rollback withdraws real services, restores exact demo metadata/container/route, then restores old policy; both real data volumes are preserved. After a crash, or for a deliberate return to demo:
-
-```sh
-sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py --rollback
-sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py --rollback --apply
-```
-
-Rollback only uses the immutable journal (no input image or arbitrary path). If recovery refuses unknown file/container drift, stop and review locally; do not delete volumes/markers or manually forge the journal. This tool handles first cutover/restore of this release, not future remote update admission; a separately reviewed typed release workflow is needed for subsequent real IoT digest updates. The current demo remains active until successful admin migration.
+Rollback uses the exact recorded immutable journal, never arbitrary incoming
+images. Privately retained real Mongo/MQTT volumes survive rollback. Do not
+delete volumes/metadata or bypass a refusal to force a deployment. This
+tool handles the first real cutover and recovery; subsequent real IoT image
+rollouts require a separate reviewed typed release path.

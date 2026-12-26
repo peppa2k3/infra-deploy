@@ -45,7 +45,7 @@ def checked_candidate(policy,root,require_provisioned=True):
     h.check_parents(root);h.need(h.check_dir(root,private=True),"Unsafe candidate state root")
     if require_provisioned:pre.verify_provisioning(root)
     state=decode(exact_file(root/STATE,0o600))
-    h.need(type(state) is dict and state.get("phase") in ("preparing","ready","failed","stopped"),"Unexpected candidate journal")
+    h.need(type(state) is dict and state.get("phase") in ("preparing","staged","ready","failed","stopped"),"Unexpected candidate journal")
     release=state.get("release")
     compose=model.data(real.compose_plan(policy,release)[0])
     h.need(exact_file(root/COMPOSE,0o600)==compose,"Candidate Compose drift")
@@ -72,6 +72,10 @@ def check_private_runtime(policy,release,docker):
             and set(obj["NetworkSettings"]["Networks"])=={real.PROJECT+"_app"}
             and obj["State"]["Running"] and obj["State"]["Health"]["Status"]=="healthy",
             "Candidate runtime was not isolated and healthy")
+        host=obj["HostConfig"]; mem,cpu=real.CAPS[service]
+        h.need(host.get("Memory")==mem*1024*1024 and host.get("NanoCpus")==cpu*1000000
+               and host.get("PidsLimit")==expected[service]["pids_limit"] and host.get("Privileged") is False,
+               "Private candidate resource/capability limits differ")
         seen.add(service)
     h.need(seen==set(expected),"Missing candidate service")
     network=decode(docker.run(["network","inspect",real.PROJECT+"_app"],30).encode())[0]
@@ -110,7 +114,8 @@ def verify_image(docker,release):
           and config.get("Entrypoint")==["node","/app/src/index.js","--serve-ui"],
           "Pulled image identity or production entrypoint differs")
 
-def prepare_locked(policy,release,docker,root=Path(real.BASE)):
+def stage_locked(policy,release,docker,root=Path(real.BASE)):
+    """Pull and verify exact images without starting a single candidate service."""
     compose=model.data(real.compose_plan(policy,release)[0])
     pre.verify_provisioning(root)
     for file in (root/COMPOSE,root/STATE):
@@ -123,19 +128,43 @@ def prepare_locked(policy,release,docker,root=Path(real.BASE)):
     try:
         docker.run(cmd+["pull"],600)
         verify_image(docker,release)
+        h.need(not docker.run(["ps","-aq","--filter","label=com.docker.compose.project="+real.PROJECT],30).strip(),
+               "Unexpected candidate resources before startup")
+        atomic_write(root/STATE,model.data(journal(policy,release,compose,"staged")))
+    except BaseException:
+        atomic_write(root/STATE,model.data(journal(policy,release,compose,"failed")))
+        raise
+
+
+def start_staged_locked(policy,release,docker,root=Path(real.BASE)):
+    """Start the already verified candidate in the caller's admitted phase."""
+    state,compose=checked_candidate(policy,root)
+    h.need(state["phase"]=="staged" and state["release"]==release,"Candidate not staged")
+    cmd=compose_cmd(root)
+    try:
+        atomic_write(root/STATE,model.data(journal(policy,release,compose,"preparing")))
+        verify_image(docker,release)
+        h.need(not docker.run(["ps","-aq","--filter","label=com.docker.compose.project="+real.PROJECT],30).strip(),
+               "Unexpected candidate resources before startup")
         docker.run(cmd+["up","-d","--wait","--wait-timeout","300","--no-build","--pull","never"],360)
         check_private_runtime(policy,release,docker)
         docker.run(cmd+["exec","-T","app","node","-e",OWNER_CHECK],60)
         atomic_write(root/STATE,model.data(journal(policy,release,compose,"ready")))
     except BaseException:
-        # Failure never affects demo/profile; stop only validated candidate
-        # resources, retaining volumes for administrator review.
+        # Stop only candidate resources; calling transaction restores any
+        # stopped demo. Preserve all volumes for administrator review.
         try:
             atomic_write(root/STATE,model.data(journal(policy,release,compose,"failed")))
             guarded_stop(policy,docker,root)
         except Exception:
             pass
         raise
+
+
+def prepare_locked(policy,release,docker,root=Path(real.BASE)):
+    # Standalone private overlap path retains its original stricter admission.
+    stage_locked(policy,release,docker,root)
+    start_staged_locked(policy,release,docker,root)
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)

@@ -2,6 +2,8 @@
 # Disposable GitHub runner ONLY. Synthetic host state and credentials, localhost DNS/certs.
 set -Eeuo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] || exit 2
+scenario="${1:-success}"
+[[ "$scenario" == success || "$scenario" == failed-private-start ]]
 repo="$PWD";work="$(mktemp -d)"
 [[ ! -e /etc/infra-control-v2 && ! -e /var/lib/infra-control-v2 ]]
 for h in iot.techreview.io.vn profile.techreview.io.vn; do
@@ -97,9 +99,61 @@ sudo /usr/bin/python3 -I -B scripts/provision_real_iot.py init --apply
 before="$(curl --noproxy '*' -fsS -D - -o /dev/null https://iot.techreview.io.vn/ | awk 'tolower($0) ~ /^x-infra-staging-revision:/ {gsub(/\r/,"");print $2}')"
 profile="$(curl --noproxy '*' -fsS -D - -o /dev/null https://profile.techreview.io.vn/health | awk 'tolower($0) ~ /^x-infra-staging-revision:/ {gsub(/\r/,"");print $2}')"
 [[ -n "$before" && -n "$profile" ]]
+profile_ids="$(docker ps -aq --filter label=com.docker.compose.project=infra-personal-profile-staging | sort)"
+[[ -n "$profile_ids" ]]
+original_broker="$(sudo sha256sum /usr/local/lib/infra-control-v2/control_v2/broker.py | awk '{print $1}')"
+[[ "$original_broker" == e8a31af4842a6bd79afa0c6c257130f90970ae6ea76ffa451664d5317800b54c ]]
 sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py
 [[ "$(curl --noproxy '*' -fsS -D - -o /dev/null https://iot.techreview.io.vn/ | awk 'tolower($0) ~ /^x-infra-staging-revision:/ {gsub(/\r/,"");print $2}')" == "$before" ]]
-sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py --apply --approve-public-mqtt
+if [[ "$scenario" == failed-private-start ]]; then
+  # Actual candidate startup, then fixture-only failure injected before public
+  # activation. Production migration code, rollback and image bytes unchanged.
+  sudo /usr/bin/python3 -I -B - "$repo" <<'PYFAIL'
+import sys
+sys.path.insert(0,sys.argv[1])
+from scripts import migrate_iot_real as m
+from infra_deploy.protocol import Rejected
+original=m.prepare.start_staged_locked
+def inject(*args,**kwargs):
+    original(*args,**kwargs)
+    print("FIXTURE: actual private candidate started while demo stopped; inject failure before public activation",flush=True)
+    raise Rejected("fixture-only private startup failure")
+m.prepare.start_staged_locked=inject
+sys.argv=["migrate_iot_real.py","--apply","--approve-public-mqtt","--approve-demo-downtime"]
+try: m.main()
+except SystemExit as exc:
+    assert exc.code==1
+else: raise AssertionError("Failure fixture unexpectedly succeeded")
+PYFAIL
+  [[ "$(sudo /usr/bin/python3 -I -B -c 'import json;print(json.load(open("/etc/infra-control-v2/iot-real/cutover-state.json"))["phase"])')" == rolled_back ]]
+  [[ "$(curl --noproxy '*' -fsS -D - -o /dev/null https://iot.techreview.io.vn/ | awk 'tolower($0) ~ /^x-infra-staging-revision:/ {gsub(/\r/,"");print $2}')" == "$before" ]]
+  [[ "$(curl --noproxy '*' -fsS -D - -o /dev/null https://profile.techreview.io.vn/health | awk 'tolower($0) ~ /^x-infra-staging-revision:/ {gsub(/\r/,"");print $2}')" == "$profile" ]]
+  [[ "$(docker ps -aq --filter label=com.docker.compose.project=infra-personal-profile-staging | sort)" == "$profile_ids" ]]
+  [[ "$(sudo sha256sum /usr/local/lib/infra-control-v2/control_v2/broker.py | awk '{print $1}')" == "$original_broker" ]]
+  [[ -z "$(docker ps -q --filter label=com.docker.compose.project=infra-iot-platform-real-v1)" ]]
+  docker volume inspect infra-iot-platform-real-v1_mongo infra-iot-platform-real-v1_mqtt >/dev/null
+  echo "PASS: failure after actual private startup automatically restored exact demo, broker, profile containers and retained real volumes"
+  exit 0
+fi
+sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py --apply --approve-public-mqtt --approve-demo-downtime
+# Exercise the ACTUAL installed guarded broker, not the repository's original
+# canonical broker. A low-memory future profile mutation must be refused.
+sudo /usr/bin/python3 -I -B - <<'PYGUARD'
+import sys
+sys.path.insert(0,"/usr/local/lib/infra-control-v2")
+from control_v2.broker import Broker
+from infra_deploy.protocol import Rejected
+b=Broker(mem=lambda:2559)
+r={"v":2,"env":"staging","app":"personal-profile","op":"deploy"}
+with b.global_lock():
+    for op in ("deploy","rollback"):
+        try:b.iot_real_reservation({**r,"op":op})
+        except Rejected as e:assert "Insufficient available RAM" in str(e),str(e)
+        else:raise AssertionError("Unsafe future profile mutation allowed")
+    b.mem=lambda:2560
+    b.iot_real_reservation(r)
+print("PASS: installed exact future profile guard rejects 2559 MiB and accepts validated 2560 MiB; real stack caps unchanged")
+PYGUARD
 curl --noproxy '*' -fsS https://iot.techreview.io.vn/health | python3 -c 'import json,sys;assert json.load(sys.stdin)=={"mongo":True,"mqtt":True}'
 [[ "$(curl --noproxy '*' -fsS -D - -o /dev/null https://profile.techreview.io.vn/health | awk 'tolower($0) ~ /^x-infra-staging-revision:/ {gsub(/\r/,"");print $2}')" == "$profile" ]]
 sudo /usr/bin/python3 -I -B scripts/provision_real_iot.py export-ca > "$work/mqtt-ca.crt"
@@ -128,6 +182,8 @@ sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py --rollback --apply
 [[ "$(curl --noproxy '*' -fsS -D - -o /dev/null https://iot.techreview.io.vn/ | awk 'tolower($0) ~ /^x-infra-staging-revision:/ {gsub(/\r/,"");print $2}')" == "$before" ]]
 [[ "$(curl --noproxy '*' -fsS -D - -o /dev/null https://profile.techreview.io.vn/health | awk 'tolower($0) ~ /^x-infra-staging-revision:/ {gsub(/\r/,"");print $2}')" == "$profile" ]]
 docker volume inspect infra-iot-platform-real-v1_mongo infra-iot-platform-real-v1_mqtt >/dev/null
+[[ "$(sudo sha256sum /usr/local/lib/infra-control-v2/control_v2/broker.py | awk '{print $1}')" == "$original_broker" ]]
+[[ "$(docker ps -aq --filter label=com.docker.compose.project=infra-personal-profile-staging | sort)" == "$profile_ids" ]]
 [[ -z "$(docker ps -q --filter label=com.docker.compose.project=infra-iot-platform-real-v1)" ]]
 sudo /usr/bin/python3 -I -B scripts/migrate_iot_real.py --rollback --apply
 echo "PASS real Docker cutover, exact rollback and replay, profile unchanged; both real volumes retained. No real devices."

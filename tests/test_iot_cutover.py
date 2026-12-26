@@ -7,7 +7,7 @@ from test_iot_real_candidate import P,REL
 
 class Fixture:
     def __init__(self,fail=None):
-        self.history=[];self.demo=True;self.real=False;self.policy="old";self.archived=False
+        self.history=[];self.demo=True;self.real=False;self.private=False;self.policy="old";self.archived=False
         self.profile="untouched";self.fail=fail;self.once=False
     def call(self,name,apply):
         self.history.append(name);apply()
@@ -16,12 +16,17 @@ class Fixture:
     def narrow_policy(self,s):self.call("narrow",lambda:setattr(self,"policy","narrow"))
     def archive_demo_files(self,s):self.call("archive",lambda:setattr(self,"archived",True))
     def stop_demo(self,s):self.call("stop_demo",lambda:setattr(self,"demo",False))
-    def start_public(self,s):
+    def prepare_private(self,s):
         assert not self.demo and self.policy=="narrow"
+        self.call("private",lambda:setattr(self,"private",True))
+    def start_public(self,s):
+        assert not self.demo and self.policy=="narrow" and self.private
         self.call("public",lambda:setattr(self,"real",True))
     def verify_public(self,s):self.call("verify",lambda:None)
     def verify_commit(self,s):self.call("commit",lambda:None)
-    def withdraw_candidate(self,s):self.call("withdraw",lambda:setattr(self,"real",False))
+    def withdraw_candidate(self,s):
+        def withdraw():self.real=False;self.private=False
+        self.call("withdraw",withdraw)
     def restore_demo_files(self,s):self.call("restore_files",lambda:setattr(self,"archived",False))
     def start_demo(self,s):
         assert not self.real; self.call("restore_demo",lambda:setattr(self,"demo",True))
@@ -39,12 +44,13 @@ class Transaction(unittest.TestCase):
         self.assertEqual(s["phase"],"completed")
         self.assertFalse(f.demo);self.assertTrue(f.real);self.assertEqual(f.policy,"narrow")
         self.assertEqual(f.profile,"untouched")
-        self.assertLess(f.history.index("stop_demo"),f.history.index("public"))
+        self.assertLess(f.history.index("stop_demo"),f.history.index("private"))
+        self.assertLess(f.history.index("private"),f.history.index("public"))
         self.assertEqual(recover(s,f,lambda x:logs.append(deepcopy(x)))["phase"],"rolled_back")
         self.assertTrue(f.demo);self.assertFalse(f.real);self.assertEqual(f.policy,"old")
         self.assertEqual(f.profile,"untouched")
     def test_fault_after_every_side_effect_restores_demo_before_policy(self):
-        for name in ("narrow","archive","stop_demo","public","verify","commit"):
+        for name in ("narrow","archive","stop_demo","private","public","verify","commit"):
             with self.subTest(phase=name):
                 f=Fixture(name);logs=[]
                 with self.assertRaisesRegex(RuntimeError,"exact prior demo restored"):

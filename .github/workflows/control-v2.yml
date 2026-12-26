@@ -1,7 +1,7 @@
 name: Typed staging broker checks
 on:
   push:
-    branches: [feat/typed-staging-control-v2, feat/staging-iot-demo, feat/iot-real-control, main]
+    branches: [feat/typed-staging-control-v2, feat/staging-iot-demo, feat/iot-real-control, feat/iot-real-maintenance, main]
   pull_request:
 permissions:
   contents: read
@@ -43,7 +43,11 @@ jobs:
           persist-credentials: false
       - run: bash tests/control_profile_drill.sh
   iot-real-migration:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/feat/iot-real-control'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/feat/iot-real-control' || github.ref == 'refs/heads/feat/iot-real-maintenance')
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [success, failed-private-start]
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -51,4 +55,4 @@ jobs:
         with:
           persist-credentials: false
       - name: Actual isolated Docker migration and rollback
-        run: bash tests/iot_real_cutover_drill.sh
+        run: bash tests/iot_real_cutover_drill.sh "${{ matrix.scenario }}"

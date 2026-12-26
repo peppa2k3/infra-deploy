@@ -36,7 +36,8 @@ class FakeDocker:
             return model.data([{"Config":{"Image":image,"Labels":{
                 "com.docker.compose.project":prep.real.PROJECT,
                 "com.docker.compose.service":service,"traefik.enable":"false"}},
-                "HostConfig":{"PortBindings":{}},
+                "HostConfig":{"PortBindings":{},"Memory":prep.real.CAPS[service][0]*1024*1024,
+                "NanoCpus":prep.real.CAPS[service][1]*1000000,"PidsLimit":prep.real.compose_plan(P,REL)[0]["services"][service]["pids_limit"],"Privileged":False},
                 "NetworkSettings":{"Networks":{prep.real.PROJECT+"_app":{}}},
                 "State":{"Running":True,"Health":{"Status":"healthy"}}}]).decode()
         return ""
@@ -67,6 +68,14 @@ class PrepareTests(unittest.TestCase):
         self.assertIn(prep.real.PROJECT,d.calls[-1])
         self.assertFalse(any("down" in x or "rm" in x for x in d.calls))
 
+    def test_stage_starts_nothing_until_explicit_admission(self):
+        d=FakeDocker();root=self.fixture(d)
+        prep.stage_locked(P,REL,d,root)
+        self.assertFalse(d.created)
+        self.assertEqual(decode((root/prep.STATE).read_bytes())["phase"],"staged")
+        prep.start_staged_locked(P,REL,d,root)
+        self.assertTrue(d.created)
+        self.assertEqual(prep.read_candidate(P,root),REL)
     def test_fail_closed_at_each_docker_stage(self):
         for failure in ("pull","inspect","up","exec"):
             with self.subTest(failure=failure):

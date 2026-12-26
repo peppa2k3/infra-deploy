@@ -1,7 +1,7 @@
 """Journalled admin-only cutover orchestration. The generic broker is unchanged."""
 from infra_deploy.protocol import require
 
-PHASES=("planned","narrowed","archived","demo_stopped","public_starting","healthy","completed","rolling_back","rolled_back")
+PHASES=("planned","narrowed","archived","demo_stopped","private_starting","public_starting","healthy","completed","rolling_back","rolled_back")
 
 def transition(state,phase,save):
     require(phase in PHASES,"Invalid migration phase")
@@ -29,6 +29,8 @@ def converge(state,ops,save):
         ops.archive_demo_files(state)
         state=transition(state,"demo_stopped",save)
         ops.stop_demo(state)
+        state=transition(state,"private_starting",save)
+        ops.prepare_private(state)
         state=transition(state,"public_starting",save)
         ops.start_public(state)
         ops.verify_public(state)
