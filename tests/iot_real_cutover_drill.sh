@@ -9,10 +9,12 @@ for h in iot.techreview.io.vn profile.techreview.io.vn; do
 done
 for h in iot.techreview.io.vn profile.techreview.io.vn; do [[ "$(getent ahostsv4 "$h" | awk '{print $1}' | sort -u)" == 127.0.0.1 ]]; done
 mkdir -p "$work/tls"
-openssl req -x509 -newkey rsa:2048 -nodes -keyout "$work/ca.key" -out "$work/ca.crt" -days 1 -subj '/CN=Disposable IoT cutover fixture' -addext 'basicConstraints=critical,CA:TRUE' >/dev/null 2>&1
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$work/ca.key" -out "$work/ca.crt" -days 1 -subj '/CN=Disposable IoT cutover fixture' -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' -addext 'subjectKeyIdentifier=hash' >/dev/null 2>&1
 openssl req -new -newkey rsa:2048 -nodes -keyout "$work/tls/leaf.key" -out "$work/leaf.csr" -subj '/CN=iot.techreview.io.vn' >/dev/null 2>&1
-printf 'subjectAltName=DNS:iot.techreview.io.vn,DNS:profile.techreview.io.vn\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n' > "$work/san"
+printf 'subjectAltName=DNS:iot.techreview.io.vn,DNS:profile.techreview.io.vn\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid,issuer\n' > "$work/san"
 openssl x509 -req -in "$work/leaf.csr" -CA "$work/ca.crt" -CAkey "$work/ca.key" -CAcreateserial -out "$work/tls/leaf.crt" -days 1 -extfile "$work/san" >/dev/null 2>&1
+openssl verify -x509_strict -purpose sslserver -verify_hostname iot.techreview.io.vn -CAfile "$work/ca.crt" "$work/tls/leaf.crt"
+openssl verify -x509_strict -purpose sslserver -verify_hostname profile.techreview.io.vn -CAfile "$work/ca.crt" "$work/tls/leaf.crt"
 sudo install -m 0644 "$work/ca.crt" /usr/local/share/ca-certificates/infra-iot-fixture.crt
 sudo update-ca-certificates >/dev/null
 cat >"$work/tls/dynamic.yml" <<'YML'

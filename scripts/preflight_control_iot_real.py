@@ -110,7 +110,7 @@ def verify_provisioning(root):
                stat.S_IMODE(st.st_mode)==0o600 and st.st_nlink==1 and 0<st.st_size<=131072,"Unsafe broker credential file")
     for path in (root/"mqtt/certs/ca.crt",root/"mqtt/certs/server.crt"):
         exact_file(path,0o644)
-    h.run(["/usr/bin/openssl","verify","-purpose","sslserver","-verify_hostname",real.DOMAIN,
+    h.run(["/usr/bin/openssl","verify","-x509_strict","-purpose","sslserver","-verify_hostname",real.DOMAIN,
            "-CAfile",str(root/"mqtt/certs/ca.crt"),str(root/"mqtt/certs/server.crt")])
     h.run(["/usr/bin/openssl","x509","-checkend","604800","-noout","-in",str(root/"mqtt/certs/server.crt")])
     certkey=h.run(["/usr/bin/openssl","x509","-noout","-pubkey","-in",str(root/"mqtt/certs/server.crt")])
