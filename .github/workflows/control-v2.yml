@@ -1,7 +1,7 @@
 name: Typed staging broker checks
 on:
   push:
-    branches: [feat/typed-staging-control-v2, feat/staging-iot-demo, main]
+    branches: [feat/typed-staging-control-v2, feat/staging-iot-demo, feat/iot-real-control, main]
   pull_request:
 permissions:
   contents: read
