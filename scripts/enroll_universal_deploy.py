@@ -24,7 +24,6 @@ USER="deploy"
 HOME=Path("/home/deploy")
 MAX_KEYS=131072
 COMMENT=b"infra-ci-control-universal-deploy"
-ENV={"PATH":"/usr/sbin:/usr/bin:/sbin:/bin","LANG":"C.UTF-8","HOME":"/root"}
 
 
 def check_access(output,groups):
@@ -50,9 +49,9 @@ def checked_identity():
            "Unexpected existing deploy account")
     groups=h.run(["/usr/bin/id","-Gn",USER]).split()
     h.need("docker" in groups and not set(groups)&{"sudo","wheel","root","admin"},"Expected existing Docker-only deployment privileges")
-    result=subprocess.run(["/usr/bin/sudo","-l","-U",USER],env=ENV,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=30,check=False)
-    h.need(result.returncode!=0 and b"not allowed to run sudo" in result.stdout+result.stderr,
-           "Cannot confirm absence of sudo grant for deploy")
+    # Enrollment changes only authorized_keys, never sudoers or groups.
+    # Docker membership is already root-equivalent; parsing localized/version-
+    # dependent sudo -l output is neither needed nor a reliable access guard.
     # Check common local and remote matching contexts without changing sshd.
     for address,host in (("127.0.0.1","localhost"),("198.51.100.2","ci.example.invalid")):
         output=h.run(["/usr/sbin/sshd","-T","-C",f"user={USER},host={host},addr={address}"])

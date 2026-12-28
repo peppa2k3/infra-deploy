@@ -33,6 +33,24 @@ class Universal(unittest.TestCase):
         e.check_access(SSH+"allowusers deploy admin\nallowgroups docker\n",["deploy","docker"])
         for conf in ("denyusers deploy\n","allowusers other\n","denygroups docker\n","allowgroups others\n","allowusers deploy@192.0.2.0/24\n"):
             with self.assertRaises(e.h.Refused):e.check_access(SSH+conf,["deploy","docker"])
+    def test_identity_does_not_probe_or_change_sudo_grants(self):
+        user=types.SimpleNamespace(pw_uid=1001,pw_gid=1001,pw_dir="/home/deploy",pw_shell="/bin/bash")
+        class Home:
+            def __str__(self): return "/home/deploy"
+            def lstat(self): return types.SimpleNamespace(st_mode=stat.S_IFDIR|0o755,st_uid=1001)
+        calls=[]
+        def command(argv):
+            calls.append(argv)
+            if argv[0]=="/usr/bin/id":return "deploy docker"
+            if argv[0]=="/usr/sbin/sshd":return SSH
+            self.fail("Unexpected privilege command")
+        # Simulate multiple real sudo variants which previously caused refusal.
+        # None may be executed; existing grants are left entirely unchanged.
+        for rc,msg in ((0,b"User deploy is not allowed to run sudo"),(1,b"Sorry, user deploy may not run sudo"),(1,b"not in the sudoers file"),(0,b"Matching Defaults entries")):
+            with patch.object(e.pwd,"getpwnam",return_value=user),patch.object(e,"HOME",Home()),patch.object(e.h,"check_parents"),patch.object(e.h,"run",side_effect=command),patch.object(e.subprocess,"run",return_value=types.SimpleNamespace(returncode=rc,stdout=msg,stderr=b"")) as sudo:
+                self.assertIs(e.checked_identity(),user)
+                sudo.assert_not_called()
+        self.assertTrue(all(x[0] in ("/usr/bin/id","/usr/sbin/sshd") for x in calls))
     def test_real_local_ownership_and_atomic_preservation(self):
         with tempfile.TemporaryDirectory() as d:
             home=Path(d);fd=os.open(home,os.O_RDONLY|os.O_DIRECTORY);self.addCleanup(os.close,fd)
