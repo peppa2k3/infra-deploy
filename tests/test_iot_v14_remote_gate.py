@@ -76,3 +76,19 @@ class GateTests(TestCase):
                 self.assertEqual(r.diagnostic(),expected)
         with patch.object(r,"exists",return_value=True),patch.object(r,"exact_file",return_value=json.dumps({**journal,"release":{}}).encode()):
             self.assertIsNone(r.diagnostic())
+
+    def test_installed_key_and_sudo_match_enroller_exact_lf(self):
+        import base64,struct
+        name=b"ssh-ed25519"
+        raw=struct.pack(">I",len(name))+name+struct.pack(">I",32)+b"k"*32
+        key="ssh-ed25519 "+base64.b64encode(raw).decode()
+        marker={"key_sha256":hashlib.sha256(key.encode()).hexdigest()}
+        auth=e.key_bytes(key);sudo=e.sudoers_bytes()
+        self.assertEqual(auth.count(b"\n"),1)
+        self.assertEqual(sudo.count(b"\n"),1)
+        with patch.object(r,"exact_file",side_effect=[auth,sudo]):
+            r.verify_key_and_sudo(marker)
+        with patch.object(r,"exact_file",side_effect=[auth.replace(b"\n",b"\\n"),sudo]),self.assertRaises(r.h.Refused):
+            r.verify_key_and_sudo(marker)
+        with patch.object(r,"exact_file",side_effect=[auth,sudo.replace(b"\n",b"\\n")]),self.assertRaises(r.h.Refused):
+            r.verify_key_and_sudo(marker)

@@ -44,14 +44,20 @@ def exists(p):
 def digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
+GRANT_CHECK="unverified"
+
 def verify_grant():
+    global GRANT_CHECK
+    GRANT_CHECK="directories"
     h.check_parents(STATE);h.need(h.check_dir(STATE,private=True),"Unknown v1.4 authorization state")
     h.need(h.check_dir(SRC,private=True),"Missing pinned v1.4 code")
+    GRANT_CHECK="account"
     user=pwd.getpwnam(ACCOUNT)
     h.need(0<user.pw_uid<1000 and user.pw_dir==str(AUTH.parent.parent) and user.pw_shell=="/bin/sh"
            and h.run(["/usr/bin/id","-Gn",ACCOUNT]).split()==[ACCOUNT],"Unexpected v1.4 account")
     state=h.run(["/usr/bin/passwd","-S",ACCOUNT]).split()
     h.need(len(state)>1 and state[1] in ("L","LK"),"Unexpected v1.4 password state")
+    GRANT_CHECK="effective_sudo"
     rules=[]
     for line in h.run(["/usr/bin/sudo","-l","-U",ACCOUNT]).splitlines():
         line=line.strip()
@@ -60,10 +66,12 @@ def verify_grant():
         h.need(line.startswith(prefix),"Unexpected effective v1.4 sudo grant")
         rules.extend(x.strip() for x in line[len(prefix):].split(","))
     h.need(sorted(rules)==sorted([str(HOST)+" status",str(HOST)+" deploy"]),"Unexpected effective v1.4 sudo grant")
+    GRANT_CHECK="marker"
     mark=decode(exact_file(MARK,0o600,4096))
     manifest=exact_file(SRC/"manifest.json",0o644,16384)
     h.need(type(mark)is dict and set(mark)=={"version","account","key_sha256","bundle_sha256"}
            and mark["version"]==1 and mark["account"]==ACCOUNT and mark["bundle_sha256"]==digest(manifest),"Grant marker drift")
+    GRANT_CHECK="bundle"
     hashes=decode(manifest)
     h.need(type(hashes)is dict and "scripts/migrate_iot_v14.py" in hashes and "scripts/iot_v14_remote_release.py" in hashes,
            "Unknown v1.4 bundle")
@@ -78,17 +86,26 @@ def verify_grant():
             dirs.add(rel)
         else:files.add(rel)
     h.need(files==names|{"manifest.json"} and dirs==expected_dirs,"Unknown installed bundle file")
+    GRANT_CHECK="artifact_hash"
     for name,want in hashes.items():
         parts=Path(name).parts
         h.need(parts and parts[0] in ("bin","scripts","control_v2","infra_deploy")
                and not any(x in (".","..","/") for x in parts),"Invalid pinned bundle path")
         file=wrappers.get(name,SRC/name)
         h.need(digest(exact_file(file,0o755 if name in wrappers else 0o644,1024*1024))==want,"Pinned v1.4 artifact drift")
-    raw=exact_file(AUTH,0o644,4096);prefix=f'restrict,command="{KEY}" '.encode();suffix=f" {ACCOUNT}\\n".encode()
-    h.need(raw.startswith(prefix) and raw.endswith(suffix) and raw.count(b"\\n")==1,"Grant key restriction drift")
+    verify_key_and_sudo(mark)
+    GRANT_CHECK="verified"
+
+
+def verify_key_and_sudo(mark):
+    global GRANT_CHECK
+    GRANT_CHECK="key"
+    raw=exact_file(AUTH,0o644,4096);prefix=f'restrict,command="{KEY}" '.encode();suffix=f" {ACCOUNT}\n".encode()
+    h.need(raw.startswith(prefix) and raw.endswith(suffix) and raw.count(b"\n")==1,"Grant key restriction drift")
     public_key=raw[len(prefix):-len(suffix)]
     h.need(h.public_key(public_key).encode()==public_key and digest(public_key)==mark["key_sha256"],"Grant key drift")
-    h.need(exact_file(SUDO,0o440,4096)==f"{ACCOUNT} ALL=(root) NOPASSWD: {HOST} status, {HOST} deploy\\n".encode(),"Grant sudo restriction drift")
+    GRANT_CHECK="sudo_file"
+    h.need(exact_file(SUDO,0o440,4096)==f"{ACCOUNT} ALL=(root) NOPASSWD: {HOST} status, {HOST} deploy\n".encode(),"Grant sudo restriction drift")
 
 def attempt():
     if not exists(ATTEMPT):return None
@@ -190,7 +207,7 @@ def main():
         # Never print child command output, credentials, exception text or traceback.
         try: prior=attempt()
         except BaseException: prior=None
-        print(json.dumps({"result":"refused_or_failed","attempt":prior,"migration_diagnostic":diagnostic()},sort_keys=True),flush=True)
+        print(json.dumps({"result":"refused_or_failed","attempt":prior,"migration_diagnostic":diagnostic(),"grant_check":GRANT_CHECK},sort_keys=True),flush=True)
         return 1
 
 if __name__=="__main__":raise SystemExit(main())
