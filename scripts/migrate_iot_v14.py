@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """One-time root-only IoT v1.4 migration; default preview, explicit apply/recover."""
-import argparse,hashlib,json,os,re,secrets,shutil,stat,sys,tempfile
+import argparse,hashlib,json,os,re,secrets,shutil,stat,sys,tempfile,time
 from urllib.request import Request,ProxyHandler,build_opener
 from pathlib import Path
 sys.dont_write_bytecode=True
@@ -44,19 +44,45 @@ def disk_path(d):
     path=Path(x["Mountpoint"]);h.need(path.is_absolute() and path.name=="_data" and path.parent.name==name,"Unexpected volume path")
     return path
 def plan(s,public):return model.data(v.compose_plan(s["old_policy"],v.RELEASE,public=public))
-def capacity_check(s,d):
-    policy=s["old_policy"];mem={}
+def capacity_requirements(policy,phase):
+    h.need(phase in ("old_running","new_start"),"Unknown capacity phase")
+    # Current old services' hard caps are verified by the existing v1.3
+    # verifier. Before stopping them admit only current phase; before
+    # starting any new service independently demand the full v1.4 cap.
+    caps=old.MEM if phase=="old_running" else v.MEM
+    return 832+caps+policy["reserve_mib"],1050+v.CPU,policy["min_free_mib"]+2048
+
+def memory_read():
+    mem={}
     for line in Path("/proc/meminfo").read_text().splitlines():
         n,_,r=line.partition(":")
         if n in ("MemAvailable","MemTotal"):mem[n]=int(r.split()[0])//1024
+    return mem
+
+def wait_available(mem,need_mem,phase):
+    if phase!="new_start":return mem
+    # Bounded wait after stopping only the old app and MQTT; no cache drop,
+    # swap credit, or relaxation of either hard admission threshold.
+    for _ in range(15):
+        if mem["MemAvailable"]>=need_mem:return mem
+        time.sleep(3)
+        mem=memory_read()
+        h.need(mem["MemTotal"]>=need_mem,"Insufficient total RAM")
+    return mem
+
+def capacity_check(s,d,phase):
+    policy=s["old_policy"];mem=memory_read()
     dr=Path(d.run(["info","--format","{{.DockerRootDir}}"],30).strip())
     h.need(dr.is_absolute() and dr.is_dir(),"Unknown Docker storage")
     free=min(shutil.disk_usage(x).free for x in (ROOT,b.STATE,dr))//1048576
     p,sp,r,_=capacity.validated_release(m.narrow(policy),m.PROFILE)
     capacity.validate_project(d,capacity.target(m.PROFILE,"staging"),p,sp,r,{"web","db"})
-    need_mem=832+v.MEM+policy["reserve_mib"]
-    print(f"CAPACITY: available {mem['MemAvailable']}/{need_mem} MiB; disk {free}/{policy['min_free_mib']+2048} MiB",flush=True)
-    h.need(mem["MemAvailable"]>=need_mem and mem["MemTotal"]>=need_mem and len(os.sched_getaffinity(0))*1000>=1050+v.CPU and free>=policy["min_free_mib"]+2048,"Insufficient migration capacity")
+    need_mem,need_cpu,need_disk=capacity_requirements(policy,phase)
+    print(f"CAPACITY {phase}: available {mem['MemAvailable']}/{need_mem} MiB; disk {free}/{need_disk} MiB",flush=True)
+    h.need(mem["MemTotal"]>=need_mem and len(os.sched_getaffinity(0))*1000>=need_cpu and free>=need_disk,"Insufficient migration capacity")
+    mem=wait_available(mem,need_mem,phase)
+    free=min(shutil.disk_usage(x).free for x in (ROOT,b.STATE,dr))//1048576
+    h.need(mem["MemAvailable"]>=need_mem and mem["MemTotal"]>=need_mem and len(os.sched_getaffinity(0))*1000>=need_cpu and free>=need_disk,"Insufficient migration capacity")
 def verify_legacy_commit(d,s,expected_profile=None):
     # The v1.3 journal is an immutable historical audit anchor. A legitimate
     # profile release subsequent to that cutover must not block v1.4.
@@ -75,7 +101,7 @@ def verify_legacy_commit(d,s,expected_profile=None):
 def baseline(d):
     s,digest=snapshot();v.compose_plan(s["old_policy"],v.RELEASE);m.validate_journal(s);m.Ops(d).verify_public(s)
     profile_sha=verify_legacy_commit(d,s)
-    pre.verify_provisioning(ROOT);capacity_check(s,d)
+    pre.verify_provisioning(ROOT);capacity_check(s,d,"old_running")
     x=inspect(d);h.need(set(x)=={"app","mongo","mosquitto"},"Unexpected v1.3 services")
     data=disk_path(d);h.need(not exists(data/dyn.FILENAME),"Existing DynSec state; manual review")
     return {"version":1,"phase":"planned","release":v.RELEASE,"legacy_sha":digest,
@@ -85,7 +111,7 @@ def baseline(d):
             "passwd_sha":sha(dyn.read_legacy(ROOT/"mqtt/config/passwd")),
             "env_sha":None,"profile_sha":profile_sha}
 class Ops:
-    def __init__(self,d):self.d=d
+    def __init__(self,d,*,reuse_images=False):self.d=d;self.reuse_images=reuse_images
     def validate(self,j):
         s,digest=snapshot()
         h.need(set(j)=={"version","phase","release","legacy_sha","mongo_id","mongo_mounts","mqtt_volume","mqtt_mounts","runtime_sha","passwd_sha","env_sha","profile_sha"},"Unexpected v14 journal shape")
@@ -109,17 +135,26 @@ class Ops:
         args=prep.compose_cmd(ROOT)[:-2]
         if new:args+=["--env-file",str(ENV)]
         return args+["-f",str(path)]
-    def stage(self,j):
-        s,_=self.validate(j)
-        h.need(not any(exists(p) for p in (ENV,PRIVATE,PUBLIC,CONF)),"Existing v14 artifacts; operator review")
-        for image in v.RELEASE["images"].values():self.d.run(["pull",image],600)
+    def verify_staged_images(self):
+        # Digest lookup, exact image identity and deployment contract, no tag
+        # or rebuild. A reviewed retry has already pulled these images.
         prep.verify_image(self.d,v.RELEASE)
-        app_cfg=decode(self.d.run(["image","inspect",v.RELEASE["images"]["app"]],30).encode())[0]["Config"]
+        app_info=decode(self.d.run(["image","inspect",v.RELEASE["images"]["app"]],30).encode())[0]
+        app_cfg=app_info["Config"]
         self.verify_release_labels(app_cfg.get("Labels",{}),"app")
         info=decode(self.d.run(["image","inspect",v.RELEASE["images"]["provisioner"]],30).encode())[0]
         cfg=info["Config"];labels=cfg.get("Labels",{});self.verify_release_labels(labels,"provisioner")
         h.need(info["Os"]=="linux" and info["Architecture"]=="amd64" and cfg["User"]=="10001:10001" and labels.get("org.opencontainers.image.revision")==v.RELEASE["release"] and labels.get("org.opencontainers.image.source")=="https://github.com/peppa2k3/iot-platform" and cfg.get("Cmd")==["python3","-I","-B","/app/service.py"],"Unexpected sidecar image")
-        capacity_check(s,self.d)
+        ids=(app_info.get("Id"),info.get("Id"))
+        h.need(all(type(x) is str and re.fullmatch(r"sha256:[0-9a-f]{64}",x) for x in ids) and ids[0]!=ids[1],"Unexpected local image IDs")
+        return ids
+    def stage(self,j):
+        s,_=self.validate(j)
+        h.need(not any(exists(p) for p in (ENV,PRIVATE,PUBLIC,CONF)),"Existing v14 artifacts; operator review")
+        if not self.reuse_images:
+            for image in v.RELEASE["images"].values():self.d.run(["pull",image],600)
+        self.verify_staged_images()
+        capacity_check(s,self.d,"old_running")
         CONF.mkdir(mode=0o755);os.chmod(CONF,0o755)
         atomic_write(CONF/"mosquitto-dynsec.conf",CONFIG.read_bytes());os.chmod(CONF/"mosquitto-dynsec.conf",0o644)
         atomic_write(ENV,("IOT_PROVISION_TOKEN="+secrets.token_hex(32)+"\nIOT_DYNSEC_PASSWORD="+secrets.token_hex(32)+"\n").encode())
@@ -134,7 +169,7 @@ class Ops:
         self.d.run(self.cmd(m.PUBLIC,False)+["stop","app","mosquitto"],360)
         _,x=self.validate(j)
         h.need(not x["app"]["State"]["Running"] and not x["mosquitto"]["State"]["Running"],"Legacy app/broker did not stop")
-        capacity_check(s,self.d)
+        capacity_check(s,self.d,"new_start")
     def initialize(self,j):
         _,x=self.validate(j);h.need(not x["mosquitto"]["State"]["Running"],"Broker must be offline")
         raw=exact_file(ENV,0o600,4096).decode().splitlines()
@@ -148,7 +183,11 @@ class Ops:
         # recreation of database even when app config changes.
         self.d.run(self.cmd(path)+["up","-d","--no-deps","--no-build","--pull","never","--wait","--wait-timeout","240","mosquitto"],300)
         self.d.run(self.cmd(path)+["up","-d","--no-deps","--no-build","--pull","never","--wait","--wait-timeout","240","provisioner","app"],300)
-    def start_private(self,j):self.start(j,False)
+    def start_private(self,j):
+        s,x=self.validate(j)
+        h.need(not x["app"]["State"]["Running"] and not x["mosquitto"]["State"]["Running"],"Legacy services not stopped")
+        capacity_check(s,self.d,"new_start")
+        self.start(j,False)
     def start_public(self,j):self.start(j,True)
     def verify(self,j,public):
         s,x=self.validate(j);wanted=v.compose_plan(s["old_policy"],v.RELEASE,public=public)["services"]
