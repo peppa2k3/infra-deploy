@@ -122,6 +122,23 @@ sudo sha256sum "$root/v14-state.json" "$root/v14-last-failure.json" > "$fixture/
 sudo /usr/bin/python3 -I -B "$repo/scripts/retry_iot_v14_planned.py"
 sudo sha256sum "$root/v14-state.json" "$root/v14-last-failure.json" > "$fixture/preview-journal-sha"
 cmp "$fixture/failed-journal-sha" "$fixture/preview-journal-sha"
+# Reproduce the real VPS: first retry failed again in planned stage, with
+# no artifacts. A second retry must archive a fresh record, never overwrite.
+sudo /usr/bin/python3 -I -B - "$repo" <<'PYSECOND'
+import sys
+sys.path.insert(0,sys.argv[1])
+from scripts import migrate_iot_v14 as m,retry_iot_v14_planned as retry
+def refuse_again(self,j):
+    self.verify_staged_images()
+    raise m.h.Refused("fixture-only second planned resource refusal")
+m.Ops.stage=refuse_again
+sys.argv=["retry_iot_v14_planned.py","--apply"]
+try:retry.main()
+except SystemExit as ex:assert ex.code==1
+else:raise AssertionError("Second planned failure unexpectedly committed")
+PYSECOND
+sudo sha256sum "$root/v14-state.json" "$root/v14-last-failure.json" > "$fixture/second-journal-sha"
+cmp "$fixture/failed-journal-sha" "$fixture/second-journal-sha"
 sudo /usr/bin/python3 -I -B "$repo/scripts/retry_iot_v14_planned.py" --apply
 [[ "$(sudo /usr/bin/python3 -I -B -c 'import json; print(json.load(open("/etc/infra-control-v2/iot-real/v14-state.json"))["phase"])')" == completed ]]
 sudo /usr/bin/python3 -I -B "$repo/scripts/migrate_iot_v14.py" --status
@@ -131,11 +148,12 @@ from pathlib import Path
 import hashlib,sys
 root=Path("/etc/infra-control-v2/iot-real")
 archives=list(root.glob("v14-retry-archive-*"))
-assert len(archives)==1
-for line in Path(sys.argv[1]).read_text().splitlines():
-    digest,filename=line.split(maxsplit=1)
-    old=archives[0]/Path(filename).name
-    assert hashlib.sha256(old.read_bytes()).hexdigest()==digest
+assert len(archives)==2
+for archive in archives:
+    for line in Path(sys.argv[1]).read_text().splitlines():
+        digest,filename=line.split(maxsplit=1)
+        old=archive/Path(filename).name
+        assert hashlib.sha256(old.read_bytes()).hexdigest()==digest
 print("PASS: both exact failed journals archived before rearm")
 PYARCHIVE
 node "$repo/tests/iot_v14_migration_fixture.mjs" managed "$fixture" "$app"

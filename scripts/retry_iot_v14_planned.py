@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Root-only retry of one exact planned-capacity refusal before any v1.4 staging."""
+"""Root-only retry of an exact planned-capacity refusal before any v1.4 staging."""
 import argparse
 import os
 from pathlib import Path
@@ -38,8 +38,16 @@ def preview(d):
 
 def archive(old_raw,fail_raw):
     # Never overwrite or delete an earlier journal, even on interruption.
-    dest=host.ROOT/("v14-retry-archive-"+sha(old_raw+fail_raw))
-    h.need(not host.exists(dest),"Retry archive already exists; inspect interrupted attempt")
+    base=host.ROOT/("v14-retry-archive-"+sha(old_raw+fail_raw))
+    dest=base
+    for attempt in range(1,100):
+        if not host.exists(dest):break
+        h.need(dest.is_dir() and not dest.is_symlink() and
+               exact_file(dest/host.STATE.name,0o600)==old_raw and
+               exact_file(dest/host.FAILURE.name,0o600)==fail_raw,
+               "Prior retry archive incomplete or changed; inspect interrupted attempt")
+        dest=base.with_name(base.name+f"-{attempt:02d}")
+    h.need(not host.exists(dest),"Too many retry archives")
     dest.mkdir(mode=0o700)
     atomic_write(dest/host.STATE.name,old_raw)
     atomic_write(dest/host.FAILURE.name,fail_raw)

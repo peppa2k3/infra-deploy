@@ -1,7 +1,7 @@
 name: IoT v1.4 planned retry CI
 on:
   push:
-    branches: [feat/iot-v14-safe-retry]
+    branches: [feat/iot-v14-resident-retry]
 permissions:
   contents: read
 jobs:

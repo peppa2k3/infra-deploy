@@ -22,6 +22,25 @@ class PhaseAdmission(unittest.TestCase):
             self.assertEqual(sleep.call_count,15)
             self.assertEqual(h.wait_available(low,2176,"old_running"),low)
             self.assertEqual(sleep.call_count,15)
+    def test_resident_credit_corrects_double_count_not_reserve(self):
+        self.assertEqual(h.available_for_admission({"MemAvailable":2041,"ResidentCredit":160}),2201)
+        self.assertGreaterEqual(h.available_for_admission({"MemAvailable":2041,"ResidentCredit":160}),h.capacity_requirements(P,"new_start")[0])
+        self.assertLess(h.available_for_admission({"MemAvailable":2041,"ResidentCredit":70}),h.capacity_requirements(P,"old_running")[0])
+    def test_kernel_anon_only_and_identity(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td);proc=root/"proc";cg=root/"cg"
+            cid="a"*64;pid=512;name="/system.slice/docker-"+cid+".scope"
+            (proc/str(pid)).mkdir(parents=True);cgroup=cg/name.lstrip("/");cgroup.mkdir(parents=True)
+            (cg/"cgroup.controllers").write_text("cpu memory")
+            (proc/str(pid)/"cgroup").write_text("0::"+name+"\n")
+            (cgroup/"memory.max").write_text(str(512*1048576));(cgroup/"cpu.max").write_text("15000 100000")
+            (cgroup/"memory.stat").write_text("anon "+str(123*1048576)+"\nfile "+str(900*1048576)+"\n")
+            c={"State.Running":True,"State.Restarting":False,"State.OOMKilled":False,"State.Pid":pid,"Id":cid}
+            self.assertEqual(h.resident_anon_mib(c,512,150000000,proc,cg),123)
+            self.assertEqual(h.resident_anon_mib({**c,"Id":"b"*64},512,150000000,proc,cg),0)
+            self.assertEqual(h.resident_anon_mib({**c,"State.Running":False},512,150000000,proc,cg),0)
+            (cgroup/"memory.stat").write_text("file 999999999\n")
+            self.assertEqual(h.resident_anon_mib(c,512,150000000,proc,cg),0)
     def test_only_exact_stopped_services_before_new_start(self):
         d=Mock();ops=h.Ops(d,reuse_images=True);j={}
         with patch.object(ops,"validate",return_value=({},{"app":{"State":{"Running":True}},"mosquitto":{"State":{"Running":False}}})),patch.object(h,"capacity_check") as cap,patch.object(ops,"start") as start:
@@ -77,5 +96,9 @@ class Archive(unittest.TestCase):
                 a=retry.archive(b"old",b"failure")
                 self.assertEqual((a/h.STATE.name).read_bytes(),b"old")
                 self.assertEqual((a/h.FAILURE.name).read_bytes(),b"failure")
-                with self.assertRaises(h.h.Refused):retry.archive(b"old",b"failure")
+                b=retry.archive(b"old",b"failure")
+                self.assertNotEqual(a,b)
                 self.assertEqual((a/h.STATE.name).read_bytes(),b"old")
+                self.assertEqual((b/h.STATE.name).read_bytes(),b"old")
+                (a/h.FAILURE.name).write_bytes(b"changed")
+                with self.assertRaises(h.h.Refused):retry.archive(b"old",b"failure")

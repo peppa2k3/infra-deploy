@@ -10,7 +10,7 @@ from scripts.upgrade_control_router import exact_file,operation_lock,sha,BROKER
 from control_v2 import model,iot_real_candidate as old,iot_v14_candidate as v,iot_v14_dynsec as dyn,iot_v14_guard as guard,iot_phase_capacity as capacity
 from control_v2.iot_v14_transaction import PHASES,POST_COMMIT,converge,recover,forward
 from infra_deploy.engine import Docker,atomic_write
-from infra_deploy.protocol import decode
+from infra_deploy.protocol import decode,Rejected
 ROOT=m.ROOT
 STATE=ROOT/"v14-state.json"
 PRIVATE=ROOT/"v14-private.json"
@@ -56,33 +56,89 @@ def memory_read():
     mem={}
     for line in Path("/proc/meminfo").read_text().splitlines():
         n,_,r=line.partition(":")
-        if n in ("MemAvailable","MemTotal"):mem[n]=int(r.split()[0])//1024
+        if n in ("MemAvailable","MemTotal","SwapTotal"):mem[n]=int(r.split()[0])//1024
     return mem
 
-def wait_available(mem,need_mem,phase):
+def resident_anon_mib(container, mem, nano, proc_root=Path("/proc"), cg_root=Path("/sys/fs/cgroup")):
+    """Credit only resident anonymous memory already charged to a verified, running cgroup.
+    Do not credit file cache, swap, unrelated containers, or unverifiable paths.
+    """
+    try:
+        if container["State.Running"] is not True or container["State.Restarting"] or container["State.OOMKilled"]:
+            return 0
+        capacity.cgroup_limits(container,mem*1048576,nano,proc_root,cg_root)
+        cid=container["Id"];pid=container["State.Pid"]
+        members={}
+        for line in (proc_root/str(pid)/"cgroup").read_text().splitlines():
+            _,controllers,name=line.split(":",2)
+            for c in controllers.split(","):members[c]=name
+        v2="" in members and (cg_root/"cgroup.controllers").exists()
+        base=(cg_root if v2 else cg_root/"memory").resolve()
+        name=members["" if v2 else "memory"]
+        parts=Path(name).parts
+        if cid not in parts and "docker-"+cid+".scope" not in parts:return 0
+        target=(base/name.lstrip("/")).resolve()
+        if not target.is_relative_to(base):return 0
+        field="anon" if v2 else "total_rss"
+        values=[line.split()[1] for line in (target/"memory.stat").read_text().splitlines()
+                if line.split() and line.split()[0]==field and len(line.split())==2]
+        if len(values)!=1 or not values[0].isdigit():return 0
+        # A second membership read prevents crediting a replaced PID/cgroup.
+        if not any(line.split(":",2)[-1]==name for line in (proc_root/str(pid)/"cgroup").read_text().splitlines()):return 0
+        return min(mem,int(values[0])//1048576)
+    except (OSError,ValueError,KeyError,TypeError,IndexError,Rejected):
+        return 0
+
+def admission_credit(s,d,profile_ids):
+    # Only unchanged healthy Mongo and profile web/db are already resident.
+    # The old broker/app receive no credit: the next phase replaces them.
+    profile=capacity.inspect_project(d,capacity.target(m.PROFILE,"staging"))
+    iot=capacity.inspect_project(d,v.PROJECT)
+    components=[]
+    for name,mem in (("web",512),("db",320)):
+        c=profile.get(name,{})
+        if c.get("Id")==profile_ids.get(name) and c.get("HostConfig.Memory")==mem*1048576:
+            components.append((c,mem,c["HostConfig.NanoCpus"]))
+    c=iot.get("mongo",{})
+    mongo=v.compose_plan(s["old_policy"],v.RELEASE)["services"]["mongo"]
+    if c.get("Config.Image")==mongo["image"] and c.get("HostConfig.Memory")==512*1048576 and c.get("HostConfig.NanoCpus")==150000000:
+        components.append((c,512,150000000))
+    return sum(resident_anon_mib(c,mem,nano) for c,mem,nano in components)
+
+def available_for_admission(mem):
+    return mem["MemAvailable"]+mem.get("ResidentCredit",0)
+
+def wait_available(mem,need_mem,phase,measure=None):
     if phase!="new_start":return mem
-    # Bounded wait after stopping only the old app and MQTT; no cache drop,
-    # swap credit, or relaxation of either hard admission threshold.
+    measure=memory_read if measure is None else measure
     for _ in range(15):
-        if mem["MemAvailable"]>=need_mem:return mem
+        if available_for_admission(mem)>=need_mem:return mem
         time.sleep(3)
-        mem=memory_read()
+        mem=measure()
         h.need(mem["MemTotal"]>=need_mem,"Insufficient total RAM")
     return mem
 
 def capacity_check(s,d,phase):
-    policy=s["old_policy"];mem=memory_read()
+    policy=s["old_policy"]
     dr=Path(d.run(["info","--format","{{.DockerRootDir}}"],30).strip())
     h.need(dr.is_absolute() and dr.is_dir(),"Unknown Docker storage")
     free=min(shutil.disk_usage(x).free for x in (ROOT,b.STATE,dr))//1048576
     p,sp,r,_=capacity.validated_release(m.narrow(policy),m.PROFILE)
-    capacity.validate_project(d,capacity.target(m.PROFILE,"staging"),p,sp,r,{"web","db"})
+    profile_ids=capacity.validate_project(d,capacity.target(m.PROFILE,"staging"),p,sp,r,{"web","db"})
     need_mem,need_cpu,need_disk=capacity_requirements(policy,phase)
-    print(f"CAPACITY {phase}: available {mem['MemAvailable']}/{need_mem} MiB; disk {free}/{need_disk} MiB",flush=True)
+    def measure():
+        before=memory_read()
+        credit=admission_credit(s,d,profile_ids) if before.get("SwapTotal")==0 else 0
+        after=memory_read()
+        mem={**after,"MemAvailable":min(before["MemAvailable"],after["MemAvailable"]),
+             "ResidentCredit":credit if after.get("SwapTotal")==0 else 0}
+        return mem
+    mem=measure()
+    print(f"CAPACITY {phase}: available {mem['MemAvailable']} MiB + verified resident {mem['ResidentCredit']} MiB / {need_mem} MiB; disk {free}/{need_disk} MiB",flush=True)
     h.need(mem["MemTotal"]>=need_mem and len(os.sched_getaffinity(0))*1000>=need_cpu and free>=need_disk,"Insufficient migration capacity")
-    mem=wait_available(mem,need_mem,phase)
+    mem=wait_available(mem,need_mem,phase,measure)
     free=min(shutil.disk_usage(x).free for x in (ROOT,b.STATE,dr))//1048576
-    h.need(mem["MemAvailable"]>=need_mem and mem["MemTotal"]>=need_mem and len(os.sched_getaffinity(0))*1000>=need_cpu and free>=need_disk,"Insufficient migration capacity")
+    h.need(mem["MemAvailable"]>=policy["reserve_mib"] and available_for_admission(mem)>=need_mem and mem["MemTotal"]>=need_mem and len(os.sched_getaffinity(0))*1000>=need_cpu and free>=need_disk,"Insufficient migration capacity")
 def verify_legacy_commit(d,s,expected_profile=None):
     # The v1.3 journal is an immutable historical audit anchor. A legitimate
     # profile release subsequent to that cutover must not block v1.4.
