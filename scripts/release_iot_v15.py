@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Upgrade the existing v1.4 managed IoT app+provisioner, preserving DynSec/DB."""
-import argparse, json, os, re, subprocess, sys, time
+import argparse, json, os, re, subprocess, sys
 from pathlib import Path
 sys.dont_write_bytecode=True
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
@@ -57,7 +57,7 @@ def check_components(d,old):
     need(set(x)=={"app","mongo","mosquitto","provisioner"},"Unexpected project resources")
     need(x["mongo"]["Id"]==old["mongo_id"] and h.mounts(x["mongo"])==old["mongo_mounts"],"Mongo identity changed")
     need(x["mosquitto"]["Id"]==exact_file(ARCHIVE/"broker-id",0o600).decode().strip(),"Broker identity changed")
-    need(h.mounts(x["mosquitto"])==old["mqtt_mounts"] or any(z["source"]==old["mqtt_volume"] and z["target"]=="/mosquitto/data" for z in h.mounts(x["mosquitto"])),"Broker volume changed")
+    need(h.mounts(x["mosquitto"])==decode(exact_file(ARCHIVE/"broker-mounts.json",0o600)) and any(z["source"]==old["mqtt_volume"] and z["target"]=="/mosquitto/data" for z in h.mounts(x["mosquitto"])),"Broker mounts changed")
     for name in ("mongo","mosquitto"):
         need(x[name]["State"]["Running"] and x[name]["State"]["Health"]["Status"]=="healthy","Database or broker is not healthy")
     return x
@@ -71,6 +71,7 @@ def archive(d,old):
     atomic_write(ARCHIVE/"broker.py",exact_file(BROKER,0o644))
     x=h.inspect(d)
     atomic_write(ARCHIVE/"broker-id",(x["mosquitto"]["Id"]+"\n").encode())
+    metadata(ARCHIVE/"broker-mounts.json",h.mounts(x["mosquitto"]))
     # Private local backup, never returned through SSH or logs; no root password printed.
     dyn=Path(old["mqtt_volume"])/"dynamic-security.json"
     need(dyn.is_file() and not dyn.is_symlink() and dyn.stat().st_uid==1883 and dyn.stat().st_nlink==1,"Unexpected DynSec file")
@@ -119,7 +120,7 @@ def apply(d,release):
         d.run(h.Ops(d).cmd(h.PUBLIC)+["stop","app"],120)
         up(d,STAGE,"provisioner")
         up(d,STAGE,"app")
-        h.Ops(d).d.run(h.Ops(d).cmd(STAGE)+["exec","-T","app","node","-e",h.OWNER],60)
+        d.run(h.Ops(d).cmd(STAGE)+["exec","-T","app","node","-e",h.OWNER],60)
         check_components(d,old)
     except BaseException:
         restore_before_public(d,old)
