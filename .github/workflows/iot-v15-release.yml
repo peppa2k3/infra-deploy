@@ -1,0 +1,34 @@
+name: IoT v1.5 release qualification
+on:
+  push:
+    branches: [feat/iot-v15-device-profile-release]
+    paths: [scripts/iot_v15_release.json]
+permissions:
+  contents: read
+jobs:
+  release-fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python3 -B scripts/release_iot_v15.py --check-plan
+      - name: Test real existing v1.4 host upgrade to v1.5
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          bash tests/iot_v14_planned_retry_drill.sh
+          before_mongo="$(docker inspect --format '{{.Id}}' infra-iot-platform-real-v1-mongo-1)"
+          before_broker="$(docker inspect --format '{{.Id}}' infra-iot-platform-real-v1-mosquitto-1)"
+          before_profile="$(docker ps -aq --filter label=com.docker.compose.project=infra-personal-profile-staging | sort)"
+          sudo /usr/bin/python3 -I -B scripts/release_iot_v15.py --apply
+          test "$before_mongo" = "$(docker inspect --format '{{.Id}}' infra-iot-platform-real-v1-mongo-1)"
+          test "$before_broker" = "$(docker inspect --format '{{.Id}}' infra-iot-platform-real-v1-mosquitto-1)"
+          test "$before_profile" = "$(docker ps -aq --filter label=com.docker.compose.project=infra-personal-profile-staging | sort)"
+          sudo /usr/bin/python3 -I -B scripts/release_iot_v15.py --apply
+          curl --noproxy '*' -fsS https://iot.techreview.io.vn/health | python3 -c 'import json,sys;assert json.load(sys.stdin)=={"mongo":True,"mqtt":True,"credentials":True}'
+          echo "PASS: exact v1.5 images activated; broker, DB and profile IDs retained; replay healthy"
