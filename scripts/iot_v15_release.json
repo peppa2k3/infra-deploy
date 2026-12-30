@@ -1,0 +1,7 @@
+{
+  "release": "bae37a0bc18034423a7419a133a033befb09b838",
+  "images": {
+    "app": "ghcr.io/peppa2k3/iot-platform@sha256:d19dc2f4cca9815033bca946e10ec561a302994e54951aac857bb61b1110add9",
+    "provisioner": "ghcr.io/peppa2k3/iot-platform@sha256:560152a9be626fb0a6f9f27381140c8ce18d9b222cdae9e3dbc7626bc2da2f9e"
+  }
+}
