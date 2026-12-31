@@ -1,0 +1,45 @@
+name: Verify exact profile portfolio tools
+on:
+  push:
+    branches: [fix/profile-v13-compose-run]
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify corrected warm command and actual published tools image
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          python3 -m unittest discover -s tests -p test_profile_v13_release.py
+          python3 - <<'PY'
+          from scripts.release_profile_v13 import NEW
+          from control_v2.model import PG
+          import json,secrets
+          password=secrets.token_hex(20)
+          common={"DATABASE_URL":"postgres://platform_app:"+password+"@db:5432/platform","SITE_URL":"http://localhost:3000","OWNER_EMAIL":"fixture@example.invalid","BETTER_AUTH_SECRET":secrets.token_hex(32)}
+          db={"image":PG,"environment":{"POSTGRES_DB":"platform","POSTGRES_USER":"platform_app","POSTGRES_PASSWORD":password},"healthcheck":{"test":["CMD","pg_isready","-U","platform_app","-d","platform"],"interval":"2s","timeout":"3s","retries":30}}
+          migrate={"image":NEW["images"]["migrate"],"environment":common,"mem_limit":"384m","cpus":0.4,"pids_limit":128,"command":["npm","run","db:migrate"],"cap_drop":["ALL"]}
+          web={"image":NEW["images"]["web"],"environment":common,"mem_limit":"512m","cpus":0.65,"pids_limit":128,"ports":["127.0.0.1:13000:3000"],"healthcheck":{"test":["CMD","node","-e","fetch('http://127.0.0.1:3000/health').then(x=>process.exit(x.ok?0:1))"],"interval":"3s","timeout":"5s","retries":35}}
+          open('/tmp/profile-fixture.json','w').write(json.dumps({"services":{"db":db,"migrate":migrate,"web":web}}))
+          PY
+          dc() { docker compose -p profile-v13-fixture -f /tmp/profile-fixture.json "$@"; }
+          trap 'dc down -v >/dev/null 2>&1 || true' EXIT
+          dc pull --quiet
+          dc up -d --no-deps --wait db
+          dc up -d --no-deps --no-build --pull never migrate
+          test "$(docker wait profile-v13-fixture-migrate-1)" = 0
+          dc exec -T db psql -U platform_app -d platform -v ON_ERROR_STOP=1 -c "UPDATE profile SET name='Hải Đặng' WHERE id=1"
+          dc run --rm --no-deps --pull never -T migrate npm run portfolio:setup -- --name 'Hải Đặng' --apply
+          dc run --rm --no-deps --pull never -T migrate npm run portfolio:setup -- --name 'Hải Đặng' --apply
+          test "$(dc exec -T db psql -U platform_app -d platform -Atc "SELECT count(*) FROM project_details")" = 11
+          test "$(dc exec -T db psql -U platform_app -d platform -Atc "SELECT count(*) FROM portfolio_items WHERE kind='skill'")" = 38
+          dc up -d --no-deps --no-build --pull never --wait --wait-timeout 180 web
+          curl -fsS http://localhost:13000/health
+          curl -fsS http://localhost:13000/ | grep -q 'Hải Đặng'
+          echo "PROFILE EXACT IMAGE FIXTURE PASS"
