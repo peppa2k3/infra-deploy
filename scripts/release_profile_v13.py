@@ -50,10 +50,12 @@ def warm(ctl, release, db, *, seed):
         time.sleep(2)
     require(inspect(ctl, "migrate", "{{.Config.Image}}") == release["images"]["migrate"], "Migration image mismatch")
     unchanged()
+    print("PROFILE MIGRATION PASS", flush=True)
     if seed:
-        ctl.compose(["run", "--rm", "--no-deps", "--no-build", "--pull", "never", "migrate",
+        ctl.compose(["run", "--rm", "--no-deps", "--pull", "never", "-T", "migrate",
                      "npm", "run", "portfolio:setup", "--", "--name", "Hải Đặng", "--apply"], timeout=300)
         print("PORTFOLIO CONTENT PASS", flush=True)
+    print("PROFILE WEB START", flush=True)
     ctl.compose(["up", "-d", "--no-deps", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "240", "web"], timeout=300)
     require(inspect(ctl, "web", "{{.Config.Image}}") == release["images"]["web"], "Web image mismatch")
     ctl.check_route(ctl.spec["health_url"], ctl.spec["health_timeout"])
