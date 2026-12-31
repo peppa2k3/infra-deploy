@@ -31,14 +31,17 @@ jobs:
           from pathlib import Path
           root=sys.argv[1]
           base={"image":"alpine:3.20","command":["sh","-c","sleep 120"],"healthcheck":{"test":["CMD","true"],"interval":"2s","timeout":"1s","retries":10}}
-          app={**base,"volumes":[{"type":"bind","source":root+"/ca.txt","target":"/fixture/ca.txt","read_only":True,"bind":{"create_host_path":False}}]}
+          app={**base,"volumes":[{"type":"bind","source":root+"/ca.txt","target":"/fixture/ca.txt","read_only":True,"bind":{"create_host_path":False}},{"type":"tmpfs","target":"/fixture/tmp"}]}
           Path(os.environ["RUNNER_TEMP"]+"/handoff.json").write_text(json.dumps({"services":{"db":base,"app":app}}))
           PY
           dc() { docker compose -p handoff-fixture -f "$RUNNER_TEMP/handoff.json" "$@"; }
           dc pull --quiet
           dc up -d --wait db app
           original="$(docker inspect --format '{{.Id}}' handoff-fixture-db-1)"
+          python3 -c 'from scripts.handoff_managed_apps import ids; from infra_deploy.engine import Docker; import json; print(json.dumps(ids(Docker(),"handoff-fixture"),sort_keys=True))' > "$RUNNER_TEMP/before.json"
           dc up -d --no-deps --no-build --pull never --no-recreate --wait app
+          python3 -c 'from scripts.handoff_managed_apps import ids; from infra_deploy.engine import Docker; import json; print(json.dumps(ids(Docker(),"handoff-fixture"),sort_keys=True))' > "$RUNNER_TEMP/after.json"
+          cmp "$RUNNER_TEMP/before.json" "$RUNNER_TEMP/after.json"
           dc up -d --no-deps --no-build --pull never --force-recreate --wait app
           test "$(docker inspect --format '{{.Id}}' handoff-fixture-db-1)" = "$original"
           dc exec -T app test -r /fixture/ca.txt

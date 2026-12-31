@@ -48,6 +48,7 @@ def ids(d,project):
     for cid in d.run(["ps","-aq","--filter","label=com.docker.compose.project="+project],30).splitlines():
         row=json.loads(d.run(["inspect","--format",'{"id":{{json .Id}},"name":{{json .Name}},"mounts":{{json .Mounts}}}',cid],30))
         need(row["name"] not in result,"Duplicate container")
+        row["mounts"]=managed.canonical_mounts(row["mounts"])
         result[row["name"]]=row
     return result
 
@@ -114,17 +115,54 @@ def as_deploy(app,bootstrap=False):
     return json.loads(result.stdout)
 
 
+def migrate_staged_runner(path,desired):
+    snippet = """import hashlib, os, pathlib, stat, sys, tempfile
+p=pathlib.Path(sys.argv[1])
+s=p.lstat()
+if not (stat.S_ISREG(s.st_mode) and s.st_uid==os.getuid() and s.st_nlink==1 and not s.st_mode&0o077):
+    sys.exit(1)
+old=p.read_bytes()
+if hashlib.sha1(b"blob "+str(len(old)).encode()+b"\\0"+old).hexdigest()!="5334d9c9f1aec7af82966213f9ffddde07af7021":
+    sys.exit(1)
+new=sys.stdin.buffer.read(1048577)
+if len(new)>1048576:
+    sys.exit(1)
+compile(new,str(p),"exec")
+fd,tmp=tempfile.mkstemp(prefix=".runner-",dir=p.parent)
+try:
+    with os.fdopen(fd,"wb") as f:
+        f.write(new);f.flush();os.fsync(f.fileno())
+    os.replace(tmp,p)
+    d=os.open(p.parent,os.O_DIRECTORY)
+    try:os.fsync(d)
+    finally:os.close(d)
+finally:
+    if os.path.exists(tmp):os.unlink(tmp)
+"""
+    r=subprocess.run(["/usr/sbin/runuser","-u","deploy","--","/usr/bin/python3","-I","-B","-c",snippet,str(path)],
+                     input=desired,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=30)
+    need(r.returncode==0,"Staged runner does not match exact prior handoff")
+
+
 def staged(u,configs):
     if TARGET.exists() or TARGET.is_symlink():
         verify_owner_path(TARGET,u,True)
         need(not READY.exists() and not READY.is_symlink(),"Existing ready handoff")
         verify_owner_path(TARGET/"managed_app_release.py",u)
-        need((TARGET/"managed_app_release.py").read_bytes()==(SRC/"managed_app_release.py").read_bytes(),"Staged runner differs")
+
         for app,files in configs.items():
             verify_owner_path(TARGET/app,u,True)
             for name,raw in files.items():
                 p=TARGET/app/name;verify_owner_path(p,u)
                 need(p.read_bytes()==raw,"Staged app configuration changed")
+        # Retry the exact staged v1 runner from the first attempt; update it as
+        # deploy, never as root in a deploy-owned directory.
+        runner=TARGET/"managed_app_release.py"
+        desired=(SRC/"managed_app_release.py").read_bytes()
+        if runner.read_bytes()!=desired:
+            migrate_staged_runner(runner,desired)
+            verify_owner_path(runner,u)
+            need(runner.read_bytes()==desired,"Staged runner upgrade failed")
         return
     tmp=Path(tempfile.mkdtemp(prefix=".managed-apps-",dir=TARGET.parent))
     try:
@@ -174,7 +212,11 @@ def run():
             need(rsp["status"]=="healthy","Unexpected deployment account result")
             print("DEPLOY ACCOUNT STATUS PASS: "+app,flush=True)
         after={app:ids(d,v[0]) for app,v in managed.APPS.items()}
-        need(before==after,"Container or mount changed during handoff")
+        for app in managed.APPS:
+            need(before[app].keys()==after[app].keys(),"Container set changed: "+app)
+            for name,row in before[app].items():
+                need(row["id"]==after[app][name]["id"],"Container identity changed: "+name)
+                need(row["mounts"]==after[app][name]["mounts"],"Mount configuration changed: "+name)
         # Prevent legacy CI from targeting stale root-owned journals. No
         # account, SSH, sudo or filesystem-ownership change elsewhere.
         try:

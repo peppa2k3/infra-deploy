@@ -82,6 +82,13 @@ def release_valid(app, release):
     return release
 
 
+def canonical_mounts(mounts):
+    # Docker inspect enumerates Mounts from an unordered internal map.
+    # Keep every mount field, but compare independently of array order.
+    need(mounts is None or isinstance(mounts,list),"Invalid mount metadata")
+    return sorted((mounts or []), key=lambda m: json.dumps(m,sort_keys=True,separators=(",",":")))
+
+
 def marker(image):
     return hashlib.sha256(image.encode()).hexdigest()[:24]
 
@@ -143,7 +150,7 @@ class Managed:
                 need(self.inspect(role,"{{.State.Status}}:{{.State.ExitCode}}")=="exited:0","Profile initdb not completed")
             else:
                 need(self.inspect(role,"{{.State.Health.Status}}")=="healthy","Persistent service unhealthy")
-            result[role]=(self.inspect(role,"{{.Id}}"),self.inspect(role,"{{json .Mounts}}"))
+            result[role]=(self.inspect(role,"{{.Id}}"),canonical_mounts(json.loads(self.inspect(role,"{{json .Mounts}}"))))
         return result
 
     def render(self,release):

@@ -44,6 +44,22 @@ class HandoffTests(unittest.TestCase):
         c.prepare=Mock();c.compose=Mock();c.status=Mock();c.fixed_snapshot=Mock(return_value={"mongo":("same",[])})
         c.apply(io.RELEASE,{"mongo":("same",[])},io.BASE)
         self.assertEqual(len(c.compose.call_args_list),1);self.assertEqual(c.compose.call_args.args[0][-1],"app")
+    def test_mount_order_is_not_a_change(self):
+        mounts=[{"Destination":"/a","Source":"/one","RW":False},{"Destination":"/b","Source":"/two","RW":True}]
+        def snap(ms):
+            mock=Mock()
+            mock.run.side_effect=["abc",json.dumps({"name":"/fixture","id":"abc","mounts":ms})]
+            return h.ids(mock,"fixture")
+        self.assertEqual(snap(mounts),snap(list(reversed(mounts))))
+        changed=copy.deepcopy(mounts);changed[0]["Source"]="/different"
+        self.assertNotEqual(snap(mounts),snap(changed))
+        c=object.__new__(m.Managed);c.fixed=("mongo",);c.fixed_image={"mongo":"mongo"}
+        c.inspect=Mock(side_effect=["mongo","healthy","id",json.dumps(mounts)])
+        before=c.fixed_snapshot()
+        c.inspect=Mock(side_effect=["mongo","healthy","id",json.dumps(list(reversed(mounts)))])
+        self.assertEqual(before,c.fixed_snapshot())
+        c.inspect=Mock(side_effect=["mongo","healthy","id",json.dumps(changed)])
+        self.assertNotEqual(before,c.fixed_snapshot())
     def test_request_allowlist(self):
         self.assertEqual(m.parse('{"op":"status","app":"iot-platform"}')["op"],"status")
         with self.assertRaises(m.Refused):m.parse('{"op":"deploy","app":"all","expected":"x","candidate":{}}')
