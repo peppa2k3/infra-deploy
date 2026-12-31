@@ -1,0 +1,45 @@
+name: Managed app handoff
+on:
+  push:
+    branches: [feat/deploy-managed-app-handoff]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Test journal, preserved services and legacy guard
+        run: |
+          python3 -m unittest discover -s tests -p test_managed_app_handoff.py
+          python3 -m unittest discover -s tests -p test_profile_v13_release.py
+      - name: Real Docker Compose nonroot recreation with existing root-only bind path
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          test "$(id -u)" != 0
+          root="$(sudo mktemp -d /tmp/adopted-config.XXXXXX)"
+          trap 'docker compose -p handoff-fixture -f "$RUNNER_TEMP/handoff.json" down -v >/dev/null 2>&1 || true; sudo rm -rf -- "$root"' EXIT
+          printf "fixture public trust anchor\n" | sudo tee "$root/ca.txt" >/dev/null
+          sudo chmod 0644 "$root/ca.txt"
+          test ! -r "$root/ca.txt"
+          python3 - "$root" <<'PY'
+          import json,os,sys
+          from pathlib import Path
+          root=sys.argv[1]
+          base={"image":"alpine:3.20","command":["sh","-c","sleep 120"],"healthcheck":{"test":["CMD","true"],"interval":"2s","timeout":"1s","retries":10}}
+          app={**base,"volumes":[{"type":"bind","source":root+"/ca.txt","target":"/fixture/ca.txt","read_only":True,"bind":{"create_host_path":False}}]}
+          Path(os.environ["RUNNER_TEMP"]+"/handoff.json").write_text(json.dumps({"services":{"db":base,"app":app}}))
+          PY
+          dc() { docker compose -p handoff-fixture -f "$RUNNER_TEMP/handoff.json" "$@"; }
+          dc pull --quiet
+          dc up -d --wait db app
+          original="$(docker inspect --format '{{.Id}}' handoff-fixture-db-1)"
+          dc up -d --no-deps --no-build --pull never --no-recreate --wait app
+          dc up -d --no-deps --no-build --pull never --force-recreate --wait app
+          test "$(docker inspect --format '{{.Id}}' handoff-fixture-db-1)" = "$original"
+          dc exec -T app test -r /fixture/ca.txt
+          echo "NONROOT COMPOSE ADOPTION PASS"
